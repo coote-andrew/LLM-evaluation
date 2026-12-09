@@ -154,7 +154,7 @@ def score_result(test_run_result, scoring_criteria: dict) -> dict[str, Any]:
     return run_keyword_checks(raw_text, parsed, checks)
 
 
-def _parse_response_json(test_run_result) -> Any:
+def parse_response_json(test_run_result) -> Any:
     """Extract parsed JSON from a TestRunResult, trying response_parsed then raw_response."""
     parsed = test_run_result.response_parsed
     if parsed is not None:
@@ -168,6 +168,10 @@ def _parse_response_json(test_run_result) -> Any:
         except (json.JSONDecodeError, ValueError):
             pass
     return None
+
+
+# Backwards-compatible alias for internal callers.
+_parse_response_json = parse_response_json
 
 
 def _strip_edge_punctuation_and_whitespace(value: str) -> str:

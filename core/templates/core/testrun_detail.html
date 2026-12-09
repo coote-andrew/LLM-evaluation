@@ -75,11 +75,8 @@
         </button>
     </form>
     {% endif %}
-    <a href="{% url 'core:testrun_export' pk=test_run.pk %}"
-       class="btn btn-secondary"
-       style="margin-left: auto; font-size: 0.85rem; padding: 0.35rem 0.85rem;">
-        ↓ Export CSV
-    </a>
+    {% url 'core:testrun_export' pk=test_run.pk as testrun_export_url %}
+    {% include "core/_excel_export_menu.html" with export_url=testrun_export_url %}
 </div>
 
 <div class="run-meta">
@@ -193,10 +190,10 @@
                         onmouseout="this.style.color='var(--muted)'; this.style.background='none';">✕</button>
             </form>
             <a href="{% url 'core:evaluationrun_export' pk=er.pk %}"
-               title="Export evaluation CSV"
+               title="Export evaluation Excel (.xlsx)"
                style="position: absolute; bottom: 0.4rem; right: 0.4rem; font-size: 0.72rem; color: var(--accent); text-decoration: none; padding: 0.15rem 0.35rem; border-radius: 3px; white-space: nowrap;"
                onmouseover="this.style.background='rgba(88,166,255,0.1)';"
-               onmouseout="this.style.background='none';">↓ CSV</a>
+               onmouseout="this.style.background='none';">↓ Excel</a>
         </div>
         {% endfor %}
     </div>

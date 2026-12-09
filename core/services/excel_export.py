@@ -1,0 +1,579 @@
+"""Excel (.xlsx) export service for test runs and evaluation runs."""
+
+from __future__ import annotations
+
+import io
+import json
+from typing import Any, Iterable
+
+from django.utils import timezone
+from openpyxl import Workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+from core.models import TestRunResult
+from core.services.scorer import parse_response_json
+
+XLSX_CONTENT_TYPE = (
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+)
+EXCEL_MAX_CELL_CHARS = 32767
+TRUNCATION_SUFFIX = "\n[...truncated at Excel 32,767-char limit]"
+STREAMING_ROW_THRESHOLD = 5000
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+MAX_RECORDED_TRUNCATIONS = 20
+
+
+def sanitise_excel_value(
+    value: Any,
+    *,
+    truncation_counter: dict[str, Any] | None = None,
+    cell_label: str = "",
+) -> Any:
+    """Normalise a Python value so it writes safely into an Excel cell.
+
+    - Preserves native bool / int / float types.
+    - Serialises dict / list values as compact UTF-8 JSON.
+    - Normalises CRLF/CR line endings to LF so multi-line text stays in one cell.
+    - Strips illegal XML control characters rejected by openpyxl.
+    - Escapes formula-injection leading characters (=, +, -, @, tab, CR).
+    - Truncates strings longer than Excel's 32,767-character cell limit.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, (dict, list)):
+        text = json.dumps(value, ensure_ascii=False)
+    else:
+        text = str(value)
+
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = ILLEGAL_CHARACTERS_RE.sub("", text)
+
+    if text and text[0] in FORMULA_PREFIXES:
+        text = "'" + text
+
+    if len(text) > EXCEL_MAX_CELL_CHARS:
+        keep = EXCEL_MAX_CELL_CHARS - len(TRUNCATION_SUFFIX)
+        text = text[:keep] + TRUNCATION_SUFFIX
+        if truncation_counter is not None:
+            truncation_counter["count"] = truncation_counter.get("count", 0) + 1
+            examples = truncation_counter.setdefault("examples", [])
+            if len(examples) < MAX_RECORDED_TRUNCATIONS and cell_label:
+                examples.append(cell_label)
+
+    return text
+
+
+def detect_uniform_json_keys(
+    items: Iterable[tuple[int, Any]],
+) -> tuple[list[str] | None, str]:
+    """Check whether every row parses to a JSON dict with the exact same keys.
+
+    Each entry in *items* is ``(row_number, test_run_result)``.
+
+    Returns ``(ordered_keys, "")`` on strict uniformity, or ``(None, reason)``
+    explaining the first mismatch encountered.
+    """
+    first_keys: list[str] | None = None
+    first_key_set: set[str] | None = None
+    first_row_num: int | None = None
+    row_seen = False
+
+    for row_number, trr in items:
+        row_seen = True
+        parsed = parse_response_json(trr)
+        if not isinstance(parsed, dict):
+            return (
+                None,
+                f"Row {row_number} did not contain a valid JSON object.",
+            )
+        keys = list(parsed.keys())
+        key_set = set(keys)
+        if first_key_set is None:
+            first_keys = keys
+            first_key_set = key_set
+            first_row_num = row_number
+        elif key_set != first_key_set:
+            return (
+                None,
+                (
+                    f"Row {row_number} keys {sorted(key_set)} did not match "
+                    f"Row {first_row_num} keys {sorted(first_key_set)}."
+                ),
+            )
+
+    if not row_seen:
+        return None, "No rows available to expand."
+
+    return first_keys, ""
+
+
+def build_json_column_headers(
+    keys: list[str],
+    existing_headers: set[str],
+) -> list[tuple[str, str]]:
+    """Return ``[(json_key, excel_header), ...]`` avoiding header collisions."""
+    used = set(existing_headers)
+    mapping: list[tuple[str, str]] = []
+    for key in keys:
+        candidate = f"response_{key}"
+        if candidate in used:
+            candidate = f"json_{key}"
+        suffix = 2
+        while candidate in used:
+            candidate = f"json_{key}_{suffix}"
+            suffix += 1
+        used.add(candidate)
+        mapping.append((key, candidate))
+    return mapping
+
+
+def _build_workbook_bytes(
+    headers: list[str],
+    rows_iterable: Iterable[list[Any]],
+    info_rows: list[tuple[str, Any]],
+    *,
+    row_count_hint: int = 0,
+    truncation_counter: dict[str, Any] | None = None,
+) -> bytes:
+    """Create a two-sheet .xlsx workbook (Results + Export Info) as bytes."""
+    streaming = row_count_hint > STREAMING_ROW_THRESHOLD
+    wb = Workbook(write_only=streaming)
+
+    if streaming:
+        ws = wb.create_sheet(title="Results")
+        ws.append([sanitise_excel_value(h) for h in headers])
+        for row in rows_iterable:
+            ws.append(row)
+        info_ws = wb.create_sheet(title="Export Info")
+    else:
+        ws = wb.active
+        ws.title = "Results"
+        header_font = Font(bold=True)
+        header_fill = PatternFill(
+            start_color="E8EEF5",
+            end_color="E8EEF5",
+            fill_type="solid",
+        )
+        wrap_align = Alignment(wrap_text=True, vertical="top")
+
+        sanitised_headers = [sanitise_excel_value(h) for h in headers]
+        ws.append(sanitised_headers)
+        for col_idx in range(1, len(sanitised_headers) + 1):
+            cell = ws.cell(row=1, column=col_idx)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = wrap_align
+
+        col_widths = [min(max(len(str(h)) + 4, 14), 60) for h in sanitised_headers]
+        for row_idx, row in enumerate(rows_iterable, start=2):
+            ws.append(row)
+            for col_idx, val in enumerate(row, start=1):
+                cell = ws.cell(row=row_idx, column=col_idx)
+                cell.alignment = wrap_align
+                if isinstance(val, str):
+                    first_line_len = len(val.split("\n", 1)[0])
+                    col_widths[col_idx - 1] = min(
+                        max(col_widths[col_idx - 1], min(first_line_len + 3, 60)),
+                        60,
+                    )
+
+        ws.freeze_panes = "A2"
+        if ws.max_row >= 1 and ws.max_column >= 1:
+            ws.auto_filter.ref = (
+                f"A1:{get_column_letter(ws.max_column)}{ws.max_row}"
+            )
+        for col_idx, width in enumerate(col_widths, start=1):
+            ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+        info_ws = wb.create_sheet(title="Export Info")
+
+    # Populate Export Info sheet
+    final_info = list(info_rows)
+    if truncation_counter and truncation_counter.get("count", 0) > 0:
+        final_info.append(
+            ("Truncated cells (>32,767 chars)", truncation_counter["count"])
+        )
+        if truncation_counter.get("examples"):
+            final_info.append(
+                (
+                    "Truncated cell examples",
+                    ", ".join(truncation_counter["examples"]),
+                )
+            )
+
+    if streaming:
+        info_ws.append(["Field", "Value"])
+        for k, v in final_info:
+            info_ws.append([sanitise_excel_value(k), sanitise_excel_value(v)])
+    else:
+        info_ws.append(["Field", "Value"])
+        info_ws.cell(row=1, column=1).font = Font(bold=True)
+        info_ws.cell(row=1, column=2).font = Font(bold=True)
+        for k, v in final_info:
+            info_ws.append([sanitise_excel_value(k), sanitise_excel_value(v)])
+        info_ws.column_dimensions["A"].width = 32
+        info_ws.column_dimensions["B"].width = 72
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _extract_row_display_id(row, id_column: str) -> str:
+    if not id_column:
+        return ""
+    if hasattr(row, "get_display_id"):
+        return row.get_display_id(id_column)
+    if id_column in (row.input_fields or {}):
+        val = row.input_fields.get(id_column)
+    elif id_column in (row.expected_output_fields or {}):
+        val = row.expected_output_fields.get(id_column)
+    else:
+        val = None
+    return "" if val is None else str(val).strip()
+
+
+def build_test_run_excel(
+    test_run,
+    *,
+    expand_json: bool = False,
+    exported_by: str = "",
+) -> bytes:
+    """Build an .xlsx workbook for all results in *test_run*."""
+    version = test_run.test_case_version
+    id_column = getattr(version, "id_column", "") or ""
+
+    base_qs = (
+        TestRunResult.objects.filter(test_run=test_run)
+        .select_related("test_case_row")
+        .order_by("test_case_row__row_number")
+    )
+    row_count_hint = base_qs.count()
+
+    input_cols = list(version.input_columns or [])
+    output_cols = list(version.output_columns or [])
+    if not input_cols or not output_cols:
+        for r in base_qs.only(
+            "test_case_row__input_fields",
+            "test_case_row__expected_output_fields",
+        ).iterator(chunk_size=1000):
+            for k in (r.test_case_row.input_fields or {}):
+                if k not in input_cols:
+                    input_cols.append(k)
+            for k in (r.test_case_row.expected_output_fields or {}):
+                if k not in output_cols:
+                    output_cols.append(k)
+
+    json_key_mapping: list[tuple[str, str]] = []
+    json_applied = False
+    json_note = ""
+    if expand_json:
+        probe_qs = base_qs.only(
+            "id",
+            "response_parsed",
+            "raw_response",
+            "test_case_row__row_number",
+        )
+        uniform_keys, reason = detect_uniform_json_keys(
+            (r.test_case_row.row_number, r)
+            for r in probe_qs.iterator(chunk_size=1000)
+        )
+        if uniform_keys is not None:
+            json_applied = True
+        else:
+            json_note = reason
+
+    base_prefix = ["row_number"]
+    if id_column:
+        base_prefix.append(f"row_id ({id_column})")
+    base_prefix += ["test_run_id", "model", "prompt_template"]
+
+    tail_headers = [
+        "prompt_sent",
+        "raw_response",
+        "status",
+        "error_message",
+        "latency_ms",
+        "input_tokens",
+        "output_tokens",
+    ]
+    existing_header_set = set(base_prefix + input_cols + output_cols + tail_headers)
+    if json_applied and uniform_keys:
+        json_key_mapping = build_json_column_headers(
+            uniform_keys, existing_header_set
+        )
+
+    headers = (
+        base_prefix
+        + list(input_cols)
+        + list(output_cols)
+        + ["prompt_sent", "raw_response"]
+        + [excel_col for _, excel_col in json_key_mapping]
+        + ["status", "error_message", "latency_ms", "input_tokens", "output_tokens"]
+    )
+
+    run_id = str(test_run.id)[:8]
+    model_name = test_run.model_config.name
+    prompt_name = test_run.prompt_template.name
+    truncation_counter: dict[str, Any] = {"count": 0, "examples": []}
+
+    def _row_generator():
+        for r in base_qs.iterator(chunk_size=1000):
+            tcr = r.test_case_row
+            row_num = tcr.row_number
+            input_fields = tcr.input_fields or {}
+            expected_fields = tcr.expected_output_fields or {}
+
+            values: list[Any] = [row_num]
+            if id_column:
+                values.append(_extract_row_display_id(tcr, id_column))
+            values += [run_id, model_name, prompt_name]
+            values += [input_fields.get(c, "") for c in input_cols]
+            values += [expected_fields.get(c, "") for c in output_cols]
+            values += [r.prompt_sent or "", r.raw_response or ""]
+
+            if json_key_mapping:
+                parsed = parse_response_json(r) or {}
+                values += [parsed.get(k, "") for k, _ in json_key_mapping]
+
+            values += [
+                r.status,
+                r.error_message or "",
+                r.latency_ms if r.latency_ms is not None else "",
+                r.input_tokens if r.input_tokens is not None else "",
+                r.output_tokens if r.output_tokens is not None else "",
+            ]
+            yield [
+                sanitise_excel_value(
+                    v,
+                    truncation_counter=truncation_counter,
+                    cell_label=f"Row {row_num} / {headers[idx]}",
+                )
+                for idx, v in enumerate(values)
+            ]
+
+    info_rows: list[tuple[str, Any]] = [
+        ("Export type", "Test Run"),
+        ("Project", version.test_case.name),
+        ("Dataset version", f"v{version.version_number} ({version.original_filename})"),
+        ("Test run ID", str(test_run.id)),
+        (
+            "Prompt template",
+            f"{prompt_name} v{test_run.prompt_template.version_number}",
+        ),
+        ("Model", f"{model_name} ({test_run.model_config.model_name})"),
+        ("Total exported rows", row_count_hint),
+        ("Exported at (UTC)", timezone.now().strftime("%Y-%m-%d %H:%M:%S UTC")),
+        ("Exported by", exported_by or "unknown"),
+        ("JSON expansion requested", "Yes" if expand_json else "No"),
+        ("JSON expansion applied", "Yes" if json_applied else "No"),
+    ]
+    if expand_json and json_note:
+        info_rows.append(("JSON expansion note", json_note))
+    elif json_applied:
+        info_rows.append(
+            (
+                "Expanded JSON columns",
+                ", ".join(col for _, col in json_key_mapping),
+            )
+        )
+
+    return _build_workbook_bytes(
+        headers,
+        _row_generator(),
+        info_rows,
+        row_count_hint=row_count_hint,
+        truncation_counter=truncation_counter,
+    )
+
+
+def build_evaluation_run_excel(
+    eval_run,
+    *,
+    expand_json: bool = False,
+    exported_by: str = "",
+) -> bytes:
+    """Build an .xlsx workbook for all results in *eval_run*."""
+    test_run = eval_run.test_run
+    version = test_run.test_case_version
+    config = eval_run.evaluation_config
+    id_column = getattr(version, "id_column", "") or ""
+
+    base_qs = (
+        eval_run.results.select_related("test_run_result__test_case_row")
+        .order_by("test_run_result__test_case_row__row_number")
+    )
+    row_count_hint = base_qs.count()
+
+    input_cols = list(version.input_columns or [])
+    output_cols = list(version.output_columns or [])
+    if not input_cols or not output_cols:
+        for er in base_qs.only(
+            "test_run_result__test_case_row__input_fields",
+            "test_run_result__test_case_row__expected_output_fields",
+        ).iterator(chunk_size=1000):
+            row_data = er.test_run_result.test_case_row
+            for k in (row_data.input_fields or {}):
+                if k not in input_cols:
+                    input_cols.append(k)
+            for k in (row_data.expected_output_fields or {}):
+                if k not in output_cols:
+                    output_cols.append(k)
+
+    criteria = config.scoring_criteria or {}
+    assessment_fields: list[str] = []
+    for key in ("checks", "review_fields", "output_fields", "fields"):
+        for f in criteria.get(key, []):
+            name = f.get("name")
+            if name and name not in assessment_fields:
+                assessment_fields.append(name)
+    if not assessment_fields:
+        first_er = base_qs.only("assessment").first()
+        if first_er:
+            for key in (first_er.assessment or {}):
+                if key not in assessment_fields:
+                    assessment_fields.append(key)
+
+    json_key_mapping: list[tuple[str, str]] = []
+    json_applied = False
+    json_note = ""
+    if expand_json:
+        probe_qs = base_qs.only(
+            "id",
+            "test_run_result__response_parsed",
+            "test_run_result__raw_response",
+            "test_run_result__test_case_row__row_number",
+        )
+        uniform_keys, reason = detect_uniform_json_keys(
+            (er.test_run_result.test_case_row.row_number, er.test_run_result)
+            for er in probe_qs.iterator(chunk_size=1000)
+        )
+        if uniform_keys is not None:
+            json_applied = True
+        else:
+            json_note = reason
+
+    base_prefix = ["row_number"]
+    if id_column:
+        base_prefix.append(f"row_id ({id_column})")
+    base_prefix += [
+        "test_run_id",
+        "model",
+        "prompt_template",
+        "eval_config",
+        "eval_config_version",
+        "eval_type",
+    ]
+    eval_tail = (
+        [f"eval_{f}" for f in assessment_fields]
+        + ["eval_notes", "judge_prompt_sent", "raw_judge_response"]
+    )
+    existing_header_set = set(
+        base_prefix + input_cols + output_cols + ["prompt_sent", "raw_response"] + eval_tail
+    )
+    if json_applied and uniform_keys:
+        json_key_mapping = build_json_column_headers(
+            uniform_keys, existing_header_set
+        )
+
+    headers = (
+        base_prefix
+        + list(input_cols)
+        + list(output_cols)
+        + ["prompt_sent", "raw_response"]
+        + [excel_col for _, excel_col in json_key_mapping]
+        + eval_tail
+    )
+
+    run_id = str(test_run.id)[:8]
+    model_name = test_run.model_config.name
+    prompt_name = test_run.prompt_template.name
+    eval_config_name = config.name
+    eval_config_version = config.version_number
+    eval_type = config.get_eval_type_display()
+    truncation_counter: dict[str, Any] = {"count": 0, "examples": []}
+
+    def _row_generator():
+        for er in base_qs.iterator(chunk_size=1000):
+            trr = er.test_run_result
+            tcr = trr.test_case_row
+            row_num = tcr.row_number
+            input_fields = tcr.input_fields or {}
+            expected_fields = tcr.expected_output_fields or {}
+            assessment = er.assessment or {}
+
+            values: list[Any] = [row_num]
+            if id_column:
+                values.append(_extract_row_display_id(tcr, id_column))
+            values += [
+                run_id,
+                model_name,
+                prompt_name,
+                eval_config_name,
+                eval_config_version,
+                eval_type,
+            ]
+            values += [input_fields.get(c, "") for c in input_cols]
+            values += [expected_fields.get(c, "") for c in output_cols]
+            values += [trr.prompt_sent or "", trr.raw_response or ""]
+
+            if json_key_mapping:
+                parsed = parse_response_json(trr) or {}
+                values += [parsed.get(k, "") for k, _ in json_key_mapping]
+
+            values += [assessment.get(f, "") for f in assessment_fields]
+            values += [
+                er.notes or "",
+                er.judge_prompt_sent or "",
+                er.raw_judge_response or "",
+            ]
+            yield [
+                sanitise_excel_value(
+                    v,
+                    truncation_counter=truncation_counter,
+                    cell_label=f"Row {row_num} / {headers[idx]}",
+                )
+                for idx, v in enumerate(values)
+            ]
+
+    info_rows: list[tuple[str, Any]] = [
+        ("Export type", "Evaluation Run"),
+        ("Project", version.test_case.name),
+        ("Dataset version", f"v{version.version_number} ({version.original_filename})"),
+        ("Test run ID", str(test_run.id)),
+        ("Evaluation run ID", str(eval_run.id)),
+        ("Evaluation config", f"{eval_config_name} v{eval_config_version} ({eval_type})"),
+        (
+            "Prompt template",
+            f"{prompt_name} v{test_run.prompt_template.version_number}",
+        ),
+        ("Model", f"{model_name} ({test_run.model_config.model_name})"),
+        ("Total exported rows", row_count_hint),
+        ("Exported at (UTC)", timezone.now().strftime("%Y-%m-%d %H:%M:%S UTC")),
+        ("Exported by", exported_by or "unknown"),
+        ("JSON expansion requested", "Yes" if expand_json else "No"),
+        ("JSON expansion applied", "Yes" if json_applied else "No"),
+    ]
+    if expand_json and json_note:
+        info_rows.append(("JSON expansion note", json_note))
+    elif json_applied:
+        info_rows.append(
+            (
+                "Expanded JSON columns",
+                ", ".join(col for _, col in json_key_mapping),
+            )
+        )
+
+    return _build_workbook_bytes(
+        headers,
+        _row_generator(),
+        info_rows,
+        row_count_hint=row_count_hint,
+        truncation_counter=truncation_counter,
+    )
