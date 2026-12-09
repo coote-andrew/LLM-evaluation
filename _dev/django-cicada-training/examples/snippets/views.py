@@ -35,7 +35,7 @@ class ProjectDetailView(LoginRequiredMixin, DetailView):
         """Restrict lookup before DetailView applies pk=<value> from the URL."""
         # Login alone is not authorisation. In production, use Cicada's
         # visible_projects(request.user), which also supports sharing rules.
-        return Project.objects.filter(created_by=self.request.user)
+        return Project.objects.filter(created_by=self.request.user, pk=self.kwargs['pk'])
 
 
 class StartRunView(LoginRequiredMixin, View):
