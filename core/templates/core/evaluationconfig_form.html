@@ -228,7 +228,10 @@
     <div id="section-keyword" class="type-section">
         <p class="help">Add one check per row. Each check tests whether the model response contains a phrase or matches a JSON field value.</p>
         <div id="checks-container"></div>
-        <button type="button" class="add-btn" onclick="addCheck()">+ Add check</button>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+            <button type="button" class="add-btn" onclick="addCheck()">+ Add check</button>
+            <button type="button" class="add-btn" onclick="toggleAllSensSpec('checks-container', this)">Enable sensitivity / specificity for all</button>
+        </div>
         <button type="button" class="raw-toggle" onclick="toggleRaw()">⌥ Edit raw JSON instead</button>
         <div class="raw-json-area" id="raw-json-area">
             <textarea id="raw-json-text" rows="6"
@@ -267,7 +270,10 @@
             <button type="button" class="btn btn-sm" id="fm-add-selected-columns" disabled>Add selected fields</button>
         </div>
         <div id="fm-fields-container"></div>
-        <button type="button" class="add-btn" onclick="addFmField()">+ Add field</button>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+            <button type="button" class="add-btn" onclick="addFmField()">+ Add field</button>
+            <button type="button" class="add-btn" onclick="toggleAllSensSpec('fm-fields-container', this)">Enable sensitivity / specificity for all</button>
+        </div>
         <label style="margin-top:0.75rem; display:flex; align-items:center; gap:0.4rem; font-size:0.82rem;">
             <input type="checkbox" id="fm-case-sensitive"> Case-sensitive matching for exact fields
         </label>
@@ -1037,6 +1043,29 @@ function toggleSsCol(prefix, id) {
 function toggleSsVocab(prefix, id) {
     const panel = document.getElementById(`${prefix}-ss-vocab-${id}`);
     if (panel) panel.classList.toggle('open');
+}
+
+function toggleAllSensSpec(containerId, btn) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    const rows = [...container.querySelectorAll('.sens-spec-row')]
+        .filter(r => r.style.display !== 'none');
+    const cbs = rows.map(r => r.querySelector('.ss-enabled')).filter(Boolean);
+    if (!cbs.length) return;
+    const shouldEnable = cbs.some(cb => !cb.checked);
+    rows.forEach(ssRow => {
+        const cb = ssRow.querySelector('.ss-enabled');
+        if (!cb) return;
+        if (cb.checked !== shouldEnable) {
+            cb.checked = shouldEnable;
+            toggleSsCol(ssRow.dataset.ssPrefix, ssRow.dataset.ssId);
+        }
+    });
+    if (btn) {
+        btn.textContent = shouldEnable
+            ? 'Disable sensitivity / specificity for all'
+            : 'Enable sensitivity / specificity for all';
+    }
 }
 
 function updateSsPreview(prefix, id) {
