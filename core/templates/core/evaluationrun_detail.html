@@ -17,11 +17,8 @@ details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
     <h1 style="margin: 0;">Evaluation <code>{{ eval_run.id|slice:":8" }}</code></h1>
     <span class="badge badge-{{ eval_run.status }}">{{ eval_run.get_status_display }}</span>
     {% if eval_run.is_gold_standard %}<span class="badge" style="background: #9e6a03;">Gold standard</span>{% endif %}
-    <a href="{% url 'core:evaluationrun_export' pk=eval_run.pk %}"
-       class="btn btn-secondary"
-       style="margin-left: auto; font-size: 0.85rem; padding: 0.35rem 0.85rem;">
-        ↓ Export CSV
-    </a>
+    {% url 'core:evaluationrun_export' pk=eval_run.pk as eval_export_url %}
+    {% include "core/_excel_export_menu.html" with export_url=eval_export_url %}
 </div>
 
 <div class="meta-cards">

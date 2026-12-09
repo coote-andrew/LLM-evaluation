@@ -1048,6 +1048,16 @@ class ExportTestRunViewTests(_ExportFixtureMixin, DjangoTestCase):
         self._make_fixtures()
         self.client.login(username="exportuser", password="testpass123")
 
+    def _load_wb(self, response):
+        from openpyxl import load_workbook
+
+        return load_workbook(io.BytesIO(response.content), data_only=False)
+
+    def _info_map(self, wb):
+        ws = wb["Export Info"]
+        rows = list(ws.iter_rows(values_only=True))
+        return {row[0]: row[1] for row in rows[1:] if row and row[0]}
+
     def test_requires_login(self):
         self.client.logout()
         url = reverse("core:testrun_export", kwargs={"pk": self.run.pk})
@@ -1055,20 +1065,25 @@ class ExportTestRunViewTests(_ExportFixtureMixin, DjangoTestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn("login", response.url)
 
-    def test_returns_csv_attachment(self):
+    def test_returns_xlsx_attachment(self):
         url = reverse("core:testrun_export", kwargs={"pk": self.run.pk})
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response["Content-Type"], "text/csv")
+        self.assertEqual(
+            response["Content-Type"],
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
         self.assertIn("attachment", response["Content-Disposition"])
-        self.assertIn(".csv", response["Content-Disposition"])
+        self.assertIn(".xlsx", response["Content-Disposition"])
+        wb = self._load_wb(response)
+        self.assertEqual(wb.sheetnames, ["Results", "Export Info"])
 
-    def test_csv_header_contains_required_columns(self):
+    def test_xlsx_header_contains_required_columns(self):
         url = reverse("core:testrun_export", kwargs={"pk": self.run.pk})
         response = self.client.get(url)
-        content = response.content.decode("utf-8")
-        reader = csv.reader(io.StringIO(content))
-        header = next(reader)
+        wb = self._load_wb(response)
+        header = list(next(wb["Results"].iter_rows(values_only=True)))
+        self.assertIn("row_number", header)
         self.assertIn("test_run_id", header)
         self.assertIn("model", header)
         self.assertIn("prompt_template", header)
@@ -1080,22 +1095,109 @@ class ExportTestRunViewTests(_ExportFixtureMixin, DjangoTestCase):
         self.assertIn("raw_response", header)
         self.assertIn("status", header)
 
-    def test_csv_row_count_matches_results(self):
+    def test_xlsx_row_count_and_data_values(self):
         url = reverse("core:testrun_export", kwargs={"pk": self.run.pk})
         response = self.client.get(url)
-        content = response.content.decode("utf-8")
-        reader = csv.reader(io.StringIO(content))
-        rows = list(reader)
+        wb = self._load_wb(response)
+        rows = list(wb["Results"].iter_rows(values_only=True))
         # 1 header + 2 data rows
         self.assertEqual(len(rows), 3)
+        flat = " ".join(str(cell) for row in rows[1:] for cell in row)
+        self.assertIn("hello", flat)
+        self.assertIn("positive", flat)
+        self.assertIn("M1", flat)
 
-    def test_csv_data_values_present(self):
+    def test_multiline_formula_control_chars_and_truncation_safety(self):
+        self.row1.input_fields = {"input_text": "Line 1\r\nLine 2, \"quoted\"\x00\x0b"}
+        self.row1.save(update_fields=["input_fields"])
+        self.result1.raw_response = "=SUM(A1:A5)\nsecond line"
+        self.result1.save(update_fields=["raw_response"])
+        self.result2.raw_response = "X" * 33000
+        self.result2.save(update_fields=["raw_response"])
+
         url = reverse("core:testrun_export", kwargs={"pk": self.run.pk})
         response = self.client.get(url)
-        content = response.content.decode("utf-8")
-        self.assertIn("hello", content)
-        self.assertIn("positive", content)
-        self.assertIn("M1", content)
+        self.assertEqual(response.status_code, 200)
+        wb = self._load_wb(response)
+        rows = list(wb["Results"].iter_rows(values_only=True))
+        header = list(rows[0])
+        # Multi-line text stays in 1 row (total 3 rows including header)
+        self.assertEqual(len(rows), 3)
+        input_idx = header.index("input_text")
+        raw_idx = header.index("raw_response")
+        self.assertEqual(rows[1][input_idx], 'Line 1\nLine 2, "quoted"')
+        self.assertTrue(str(rows[1][raw_idx]).startswith("'=SUM(A1:A5)"))
+        self.assertLessEqual(len(rows[2][raw_idx]), 32767)
+        self.assertIn("truncated at Excel 32,767-char limit", rows[2][raw_idx])
+        info = self._info_map(wb)
+        self.assertEqual(info["Truncated cells (>32,767 chars)"], 1)
+
+    def test_expand_json_uniform_adds_columns_and_keeps_raw_response(self):
+        self.result1.raw_response = '```json\n{"diagnosis": "diabetes", "confidence": 0.95}\n```'
+        self.result1.response_parsed = None
+        self.result1.save(update_fields=["raw_response", "response_parsed"])
+        self.result2.raw_response = '{"diagnosis": "asthma", "confidence": 0.8}'
+        self.result2.response_parsed = {"diagnosis": "asthma", "confidence": 0.8}
+        self.result2.save(update_fields=["raw_response", "response_parsed"])
+
+        url = reverse("core:testrun_export", kwargs={"pk": self.run.pk}) + "?expand_json=1"
+        response = self.client.get(url)
+        wb = self._load_wb(response)
+        rows = list(wb["Results"].iter_rows(values_only=True))
+        header = list(rows[0])
+        self.assertIn("raw_response", header)
+        self.assertIn("response_diagnosis", header)
+        self.assertIn("response_confidence", header)
+        dx_idx = header.index("response_diagnosis")
+        conf_idx = header.index("response_confidence")
+        self.assertEqual(rows[1][dx_idx], "diabetes")
+        self.assertEqual(rows[1][conf_idx], 0.95)
+        self.assertEqual(rows[2][dx_idx], "asthma")
+        info = self._info_map(wb)
+        self.assertEqual(info["JSON expansion requested"], "Yes")
+        self.assertEqual(info["JSON expansion applied"], "Yes")
+
+    def test_expand_json_non_uniform_falls_back_to_raw_with_info_note(self):
+        self.result1.raw_response = '{"diagnosis": "diabetes", "confidence": 0.95}'
+        self.result1.response_parsed = {"diagnosis": "diabetes", "confidence": 0.95}
+        self.result1.save(update_fields=["raw_response", "response_parsed"])
+        self.result2.raw_response = '{"diagnosis": "asthma"}'
+        self.result2.response_parsed = {"diagnosis": "asthma"}
+        self.result2.save(update_fields=["raw_response", "response_parsed"])
+
+        url = reverse("core:testrun_export", kwargs={"pk": self.run.pk}) + "?expand_json=1"
+        response = self.client.get(url)
+        wb = self._load_wb(response)
+        header = list(next(wb["Results"].iter_rows(values_only=True)))
+        self.assertIn("raw_response", header)
+        self.assertNotIn("response_diagnosis", header)
+        info = self._info_map(wb)
+        self.assertEqual(info["JSON expansion requested"], "Yes")
+        self.assertEqual(info["JSON expansion applied"], "No")
+        self.assertIn("Row 2", info["JSON expansion note"])
+
+    def test_expand_json_non_json_row_falls_back_with_reason(self):
+        self.result1.raw_response = '{"diagnosis": "diabetes"}'
+        self.result1.save(update_fields=["raw_response"])
+        self.result2.raw_response = "Not JSON at all"
+        self.result2.save(update_fields=["raw_response"])
+
+        url = reverse("core:testrun_export", kwargs={"pk": self.run.pk}) + "?expand_json=1"
+        response = self.client.get(url)
+        wb = self._load_wb(response)
+        header = list(next(wb["Results"].iter_rows(values_only=True)))
+        self.assertNotIn("response_diagnosis", header)
+        info = self._info_map(wb)
+        self.assertEqual(info["JSON expansion applied"], "No")
+        self.assertIn("Row 2", info["JSON expansion note"])
+
+    def test_access_control_blocks_other_user(self):
+        self.tc.visibility = Visibility.PRIVATE
+        self.tc.save(update_fields=["visibility"])
+        other = User.objects.create_user(username="other_exporter", password="pw")
+        self.client.force_login(other)
+        url = reverse("core:testrun_export", kwargs={"pk": self.run.pk})
+        self.assertEqual(self.client.get(url).status_code, 404)
 
 
 class ExportEvaluationRunViewTests(_ExportFixtureMixin, DjangoTestCase):
@@ -1131,6 +1233,11 @@ class ExportEvaluationRunViewTests(_ExportFixtureMixin, DjangoTestCase):
             assessment={"has_pos": False},
         )
 
+    def _load_wb(self, response):
+        from openpyxl import load_workbook
+
+        return load_workbook(io.BytesIO(response.content), data_only=False)
+
     def test_requires_login(self):
         self.client.logout()
         url = reverse("core:evaluationrun_export", kwargs={"pk": self.eval_run.pk})
@@ -1138,20 +1245,24 @@ class ExportEvaluationRunViewTests(_ExportFixtureMixin, DjangoTestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn("login", response.url)
 
-    def test_returns_csv_attachment(self):
+    def test_returns_xlsx_attachment(self):
         url = reverse("core:evaluationrun_export", kwargs={"pk": self.eval_run.pk})
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response["Content-Type"], "text/csv")
+        self.assertEqual(
+            response["Content-Type"],
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
         self.assertIn("attachment", response["Content-Disposition"])
+        self.assertIn(".xlsx", response["Content-Disposition"])
 
-    def test_csv_header_contains_eval_columns(self):
+    def test_xlsx_header_contains_eval_columns(self):
         url = reverse("core:evaluationrun_export", kwargs={"pk": self.eval_run.pk})
         response = self.client.get(url)
-        content = response.content.decode("utf-8")
-        reader = csv.reader(io.StringIO(content))
-        header = next(reader)
+        wb = self._load_wb(response)
+        header = list(next(wb["Results"].iter_rows(values_only=True)))
         self.assertIn("eval_config", header)
+        self.assertIn("eval_config_version", header)
         self.assertIn("eval_type", header)
         self.assertIn("input_text", header)
         self.assertIn("output_label", header)
@@ -1162,21 +1273,43 @@ class ExportEvaluationRunViewTests(_ExportFixtureMixin, DjangoTestCase):
         self.assertIn("judge_prompt_sent", header)
         self.assertIn("raw_judge_response", header)
 
-    def test_csv_row_count_matches_eval_results(self):
+    def test_xlsx_row_count_and_assessment_values(self):
         url = reverse("core:evaluationrun_export", kwargs={"pk": self.eval_run.pk})
         response = self.client.get(url)
-        content = response.content.decode("utf-8")
-        reader = csv.reader(io.StringIO(content))
-        rows = list(reader)
+        wb = self._load_wb(response)
+        rows = list(wb["Results"].iter_rows(values_only=True))
         self.assertEqual(len(rows), 3)
+        header = list(rows[0])
+        pos_idx = header.index("eval_has_pos")
+        cfg_idx = header.index("eval_config")
+        self.assertIs(rows[1][pos_idx], True)
+        self.assertIs(rows[2][pos_idx], False)
+        self.assertEqual(rows[1][cfg_idx], "KW Check")
 
-    def test_csv_assessment_values_present(self):
-        url = reverse("core:evaluationrun_export", kwargs={"pk": self.eval_run.pk})
+    def test_eval_export_expand_json_uniform(self):
+        self.result1.raw_response = '{"label": "pos", "score": 1}'
+        self.result1.save(update_fields=["raw_response"])
+        self.result2.raw_response = '{"label": "neg", "score": 0}'
+        self.result2.save(update_fields=["raw_response"])
+
+        url = reverse("core:evaluationrun_export", kwargs={"pk": self.eval_run.pk}) + "?expand_json=1"
         response = self.client.get(url)
-        content = response.content.decode("utf-8")
-        self.assertIn("True", content)
-        self.assertIn("False", content)
-        self.assertIn("KW Check", content)
+        wb = self._load_wb(response)
+        rows = list(wb["Results"].iter_rows(values_only=True))
+        header = list(rows[0])
+        self.assertIn("raw_response", header)
+        self.assertIn("response_label", header)
+        self.assertIn("response_score", header)
+        self.assertEqual(rows[1][header.index("response_label")], "pos")
+        self.assertEqual(rows[2][header.index("response_score")], 0)
+
+    def test_eval_export_access_control(self):
+        self.tc.visibility = Visibility.PRIVATE
+        self.tc.save(update_fields=["visibility"])
+        other = User.objects.create_user(username="other_eval_exporter", password="pw")
+        self.client.force_login(other)
+        url = reverse("core:evaluationrun_export", kwargs={"pk": self.eval_run.pk})
+        self.assertEqual(self.client.get(url).status_code, 404)
 
 
 # --- Sensitivity / Specificity tests ---
