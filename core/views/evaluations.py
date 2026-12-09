@@ -34,6 +34,11 @@ from core.models import (
     TestRun,
     TestRunResult,
 )
+from core.services.diagnostic_metrics import (
+    compute_sens_spec,
+    get_sens_spec_checks as _get_sens_spec_checks,
+    validate_sens_spec_criteria,
+)
 from core.services.task_dispatch import dispatch_task
 from core.tasks import (
     execute_ai_judge_eval,
@@ -64,6 +69,7 @@ def _validate_evaluation_definition(
         errors.append("Select a judge model for LLM-judged field-match fields.")
     if eval_type == EvalType.AI_JUDGE and not judge_model:
         errors.append("Select a judge model for an AI judge evaluation.")
+    errors.extend(validate_sens_spec_criteria(eval_type, scoring_criteria))
     return errors
 
 
@@ -504,8 +510,15 @@ def describe_config(config) -> list[str]:
             for field in output_fields:
                 name = field.get("name", "unnamed")
                 ftype = field.get("type", "text")
+                ss_col = field.get("expected_output_column", "")
+                ss_badge = (
+                    f' <span style="font-size:0.7rem; background:rgba(124,196,255,0.15); '
+                    f'color:var(--accent); border-radius:3px; padding:0.1rem 0.35rem; '
+                    f'margin-left:0.3rem;">sens/spec ← {ss_col}</span>'
+                    if ftype == "boolean" and field.get("sens_spec") and ss_col else ""
+                )
                 if ftype == "boolean":
-                    lines.append(f'<strong>{name}</strong> — boolean (used for accuracy)')
+                    lines.append(f'<strong>{name}</strong> — boolean (used for accuracy){ss_badge}')
                 elif ftype == "integer":
                     lo, hi = field.get("min", 0), field.get("max", 10)
                     lines.append(f'<strong>{name}</strong> — integer {lo}–{hi}')
@@ -547,114 +560,6 @@ def _ground_truth_positive(value) -> bool | None:
         return False
     # Non-empty string that doesn't match a negative keyword → positive
     return True
-
-
-def _get_sens_spec_checks(eval_run) -> list[dict]:
-    """
-    Return the list of checks/fields from scoring_criteria that have
-    both sens_spec=true and an expected_output_column set.
-    Works across all eval types.
-    """
-    criteria = eval_run.evaluation_config.scoring_criteria or {}
-    eval_type = eval_run.evaluation_config.eval_type
-
-    if eval_type == EvalType.KEYWORD_MATCH:
-        items = criteria.get("checks", [])
-    elif eval_type == EvalType.FIELD_MATCH:
-        items = criteria.get("fields", [])
-    elif eval_type == EvalType.AI_JUDGE:
-        items = criteria.get("output_fields", [])
-    elif eval_type == EvalType.HUMAN:
-        items = criteria.get("review_fields", [])
-    elif eval_type == EvalType.PYTHON_EVAL:
-        items = criteria.get("output_fields", [])
-    else:
-        items = []
-
-    return [
-        item for item in items
-        if item.get("sens_spec") and item.get("expected_output_column")
-    ]
-
-
-def compute_sens_spec(eval_run) -> list[dict] | None:
-    """
-    Compute sensitivity, specificity, PPV, and NPV for each check/field
-    that has been flagged with sens_spec=true and expected_output_column.
-
-    Returns a list of per-check dicts, or None if no flagged checks exist.
-
-    Each dict contains:
-      name, expected_output_column,
-      tp, fp, tn, fn, total,
-      sensitivity, specificity, ppv, npv
-    """
-    flagged = _get_sens_spec_checks(eval_run)
-    if not flagged:
-        return None
-
-    results = list(
-        eval_run.results.select_related(
-            "test_run_result__test_case_row"
-        ).all()
-    )
-    if not results:
-        return None
-
-    stats: dict[str, dict] = {
-        item["name"]: {"tp": 0, "fp": 0, "tn": 0, "fn": 0, "item": item}
-        for item in flagged
-    }
-
-    for er in results:
-        row = er.test_run_result.test_case_row
-        expected_fields = row.expected_output_fields or {}
-        assessment = er.assessment or {}
-
-        for item in flagged:
-            name = item["name"]
-            col = item["expected_output_column"]
-            raw_ground_truth = expected_fields.get(col)
-            ground_truth = _ground_truth_positive(raw_ground_truth)
-            eval_passed = assessment.get(name)
-
-            # Only classify when eval result is boolean
-            if not isinstance(eval_passed, bool):
-                continue
-
-            s = stats[name]
-            if ground_truth and eval_passed:
-                s["tp"] += 1
-            elif ground_truth and not eval_passed:
-                s["fn"] += 1
-            elif not ground_truth and eval_passed:
-                s["fp"] += 1
-            else:  # not ground_truth and not eval_passed
-                s["tn"] += 1
-
-    output = []
-    for name, s in stats.items():
-        tp, fp, tn, fn = s["tp"], s["fp"], s["tn"], s["fn"]
-        total = tp + fp + tn + fn
-        if total == 0:
-            continue
-
-        sensitivity = round(tp / (tp + fn), 3) if (tp + fn) > 0 else None
-        specificity = round(tn / (tn + fp), 3) if (tn + fp) > 0 else None
-        ppv = round(tp / (tp + fp), 3) if (tp + fp) > 0 else None
-        npv = round(tn / (tn + fn), 3) if (tn + fn) > 0 else None
-
-        output.append({
-            "name": name,
-            "expected_output_column": s["item"]["expected_output_column"],
-            "tp": tp, "fp": fp, "tn": tn, "fn": fn, "total": total,
-            "sensitivity": sensitivity,
-            "specificity": specificity,
-            "ppv": ppv,
-            "npv": npv,
-        })
-
-    return output if output else None
 
 
 def compute_accuracy(eval_run) -> dict | None:

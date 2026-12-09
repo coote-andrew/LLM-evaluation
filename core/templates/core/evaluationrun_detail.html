@@ -11,6 +11,16 @@
 details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
 .eval-results-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
 .eval-results-table th, .eval-results-table td { vertical-align: top; overflow: hidden; }
+.cm-table { border-collapse: collapse; font-size: 0.82rem; margin-top: 0.5rem; }
+.cm-table th, .cm-table td { border: 1px solid var(--border); padding: 0.45rem 0.75rem; text-align: center; }
+.cm-table th { background: rgba(0,0,0,0.2); color: var(--muted); font-weight: 600; font-size: 0.75rem; }
+.cm-table th.cm-row-hdr { text-align: left; }
+.cm-tp { background: rgba(63,185,80,0.14); color: #3fb950; font-weight: 600; }
+.cm-tn { background: rgba(63,185,80,0.08); color: var(--fg); font-weight: 600; }
+.cm-fp { background: rgba(248,81,73,0.14); color: #f85149; font-weight: 600; }
+.cm-fn { background: rgba(248,81,73,0.10); color: #f85149; font-weight: 600; }
+.ss-metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.75rem; margin-bottom: 0.85rem; }
+.ss-metric-box { background: rgba(0,0,0,0.16); border: 1px solid var(--border); border-radius: 6px; padding: 0.65rem 0.85rem; }
 </style>
 
 <div style="display: flex; align-items: baseline; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap;">
@@ -36,7 +46,7 @@ details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
         <div class="label">Rows assessed</div>
         <div class="value">{{ eval_run.results.count }}</div>
     </div>
-    {% if accuracy and not sens_spec %}
+    {% if accuracy %}
     <div class="meta-card" style="border-color: {% if accuracy.pct >= 80 %}var(--success){% elif accuracy.pct >= 50 %}#e3b341{% else %}var(--error){% endif %};">
         <div class="label">{% if accuracy.is_partial_score %}Overall score{% else %}Overall accuracy{% endif %}</div>
         <div class="value" style="font-size: 1.6rem; color: {% if accuracy.pct >= 80 %}var(--success){% elif accuracy.pct >= 50 %}#e3b341{% else %}var(--error){% endif %};">
@@ -59,7 +69,7 @@ details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
     {% endif %}
 </div>
 
-{% if accuracy and accuracy.per_field|length > 1 and not sens_spec %}
+{% if accuracy and accuracy.per_field|length > 1 %}
 <div style="margin-bottom: 1.5rem;">
     <h3 style="font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.75rem;">{% if accuracy.is_partial_score %}Per-field score{% else %}Per-field accuracy{% endif %}</h3>
     <div style="display: flex; gap: 1rem; flex-wrap: wrap;">
@@ -80,50 +90,101 @@ details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
 
 {% if sens_spec %}
 <div style="margin-bottom: 1.5rem;">
-    <h3 style="font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.75rem;">Sensitivity / Specificity</h3>
+    <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.75rem;">
+        <h3 style="font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 0;">Diagnostic Accuracy (Sensitivity / Specificity)</h3>
+        <a href="{% url 'core:help_article' slug='sensitivity-and-specificity' %}" style="font-size: 0.78rem; color: var(--accent);">Guide: Sensitivity, Specificity, PPV &amp; NPV →</a>
+    </div>
     {% for s in sens_spec %}
     <div style="background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1rem;">
-        <div style="font-size: 0.8rem; color: var(--muted); margin-bottom: 0.75rem;">
-            <strong style="color: var(--fg);">{{ s.name }}</strong>
-            <span style="margin-left: 0.5rem;">← ground truth: <code>{{ s.expected_output_column }}</code></span>
-            <span style="margin-left: 0.75rem; color: var(--muted);">n={{ s.total }}</span>
+        <div style="display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; font-size: 0.82rem; color: var(--muted); margin-bottom: 0.75rem;">
+            <strong style="color: var(--fg); font-size: 0.92rem;">{{ s.name }}</strong>
+            <span>← ground truth: <code>{{ s.expected_output_column }}</code></span>
+            <span>Classified: <strong>{{ s.classified_total }}</strong> rows</span>
+            {% if s.prevalence_pct is not None %}
+            <span>Prevalence: <strong>{{ s.prevalence_pct }}%</strong></span>
+            {% endif %}
         </div>
-        <div style="display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.75rem;">
-            <div style="min-width: 110px;">
+
+        {% if s.is_legacy %}
+        <div style="background: rgba(124,196,255,0.08); border: 1px solid rgba(124,196,255,0.22); border-radius: 6px; padding: 0.45rem 0.7rem; font-size: 0.78rem; color: var(--muted); margin-bottom: 0.75rem;">
+            Computed using default binary vocabulary for an older config revision. <a href="{% url 'core:evaluationconfig_edit' pk=eval_run.evaluation_config.pk %}" style="color: var(--accent);">Create a new revision</a> to customise positive/negative values or blank handling.
+        </div>
+        {% endif %}
+
+        <div class="ss-metric-grid">
+            <div class="ss-metric-box">
                 <div style="font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem;">Sensitivity</div>
-                <div style="font-size: 1.4rem; font-weight: 700; color: {% if s.sensitivity >= 0.8 %}var(--success){% elif s.sensitivity >= 0.5 %}#e3b341{% else %}var(--error){% endif %};">
-                    {% if s.sensitivity is not None %}{{ s.sensitivity }}{% else %}—{% endif %}
+                <div style="font-size: 1.45rem; font-weight: 700; color: {% if s.sensitivity is None %}var(--muted){% elif s.sensitivity >= 0.8 %}var(--success){% elif s.sensitivity >= 0.5 %}#e3b341{% else %}var(--error){% endif %};">
+                    {% if s.sensitivity_pct is not None %}{{ s.sensitivity_pct }}%{% else %}—{% endif %}
+                    {% if s.sensitivity is not None %}<span style="font-size: 0.78rem; font-weight: 400; color: var(--muted);">({{ s.sensitivity }})</span>{% endif %}
                 </div>
-                <div style="font-size: 0.72rem; color: var(--muted);">TP/(TP+FN)</div>
+                <div style="font-size: 0.75rem; color: var(--muted); margin-top: 0.2rem;">{{ s.plain_summary.sensitivity }}</div>
             </div>
-            <div style="min-width: 110px;">
+            <div class="ss-metric-box">
                 <div style="font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem;">Specificity</div>
-                <div style="font-size: 1.4rem; font-weight: 700; color: {% if s.specificity >= 0.8 %}var(--success){% elif s.specificity >= 0.5 %}#e3b341{% else %}var(--error){% endif %};">
-                    {% if s.specificity is not None %}{{ s.specificity }}{% else %}—{% endif %}
+                <div style="font-size: 1.45rem; font-weight: 700; color: {% if s.specificity is None %}var(--muted){% elif s.specificity >= 0.8 %}var(--success){% elif s.specificity >= 0.5 %}#e3b341{% else %}var(--error){% endif %};">
+                    {% if s.specificity_pct is not None %}{{ s.specificity_pct }}%{% else %}—{% endif %}
+                    {% if s.specificity is not None %}<span style="font-size: 0.78rem; font-weight: 400; color: var(--muted);">({{ s.specificity }})</span>{% endif %}
                 </div>
-                <div style="font-size: 0.72rem; color: var(--muted);">TN/(TN+FP)</div>
+                <div style="font-size: 0.75rem; color: var(--muted); margin-top: 0.2rem;">{{ s.plain_summary.specificity }}</div>
             </div>
-            <div style="min-width: 110px;">
+            <div class="ss-metric-box">
                 <div style="font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem;">PPV</div>
-                <div style="font-size: 1.4rem; font-weight: 700; color: {% if s.ppv >= 0.8 %}var(--success){% elif s.ppv >= 0.5 %}#e3b341{% else %}var(--error){% endif %};">
-                    {% if s.ppv is not None %}{{ s.ppv }}{% else %}—{% endif %}
+                <div style="font-size: 1.45rem; font-weight: 700; color: {% if s.ppv is None %}var(--muted){% elif s.ppv >= 0.8 %}var(--success){% elif s.ppv >= 0.5 %}#e3b341{% else %}var(--error){% endif %};">
+                    {% if s.ppv_pct is not None %}{{ s.ppv_pct }}%{% else %}—{% endif %}
+                    {% if s.ppv is not None %}<span style="font-size: 0.78rem; font-weight: 400; color: var(--muted);">({{ s.ppv }})</span>{% endif %}
                 </div>
-                <div style="font-size: 0.72rem; color: var(--muted);">TP/(TP+FP)</div>
+                <div style="font-size: 0.75rem; color: var(--muted); margin-top: 0.2rem;">{{ s.plain_summary.ppv }}</div>
             </div>
-            <div style="min-width: 110px;">
+            <div class="ss-metric-box">
                 <div style="font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem;">NPV</div>
-                <div style="font-size: 1.4rem; font-weight: 700; color: {% if s.npv >= 0.8 %}var(--success){% elif s.npv >= 0.5 %}#e3b341{% else %}var(--error){% endif %};">
-                    {% if s.npv is not None %}{{ s.npv }}{% else %}—{% endif %}
+                <div style="font-size: 1.45rem; font-weight: 700; color: {% if s.npv is None %}var(--muted){% elif s.npv >= 0.8 %}var(--success){% elif s.npv >= 0.5 %}#e3b341{% else %}var(--error){% endif %};">
+                    {% if s.npv_pct is not None %}{{ s.npv_pct }}%{% else %}—{% endif %}
+                    {% if s.npv is not None %}<span style="font-size: 0.78rem; font-weight: 400; color: var(--muted);">({{ s.npv }})</span>{% endif %}
                 </div>
-                <div style="font-size: 0.72rem; color: var(--muted);">TN/(TN+FN)</div>
+                <div style="font-size: 0.75rem; color: var(--muted); margin-top: 0.2rem;">{{ s.plain_summary.npv }}</div>
             </div>
         </div>
-        <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-            <span style="background: rgba(63,185,80,0.15); color: #3fb950; border-radius: 4px; padding: 0.2rem 0.6rem; font-size: 0.78rem;">TP {{ s.tp }}</span>
-            <span style="background: rgba(248,81,73,0.15); color: #f85149; border-radius: 4px; padding: 0.2rem 0.6rem; font-size: 0.78rem;">FP {{ s.fp }}</span>
-            <span style="background: rgba(63,185,80,0.1); color: var(--muted); border-radius: 4px; padding: 0.2rem 0.6rem; font-size: 0.78rem;">TN {{ s.tn }}</span>
-            <span style="background: rgba(248,81,73,0.1); color: var(--muted); border-radius: 4px; padding: 0.2rem 0.6rem; font-size: 0.78rem;">FN {{ s.fn }}</span>
+
+        <table class="cm-table" aria-label="2x2 Confusion Matrix for {{ s.name }}">
+            <thead>
+                <tr>
+                    <th></th>
+                    <th>Actual Positive (GT)</th>
+                    <th>Actual Negative (GT)</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <th class="cm-row-hdr">Model Predicted +</th>
+                    <td class="cm-tp">TP: {{ s.tp }}</td>
+                    <td class="cm-fp">FP: {{ s.fp }} <span style="font-weight: 400; font-size: 0.73rem;">(false alarm)</span></td>
+                </tr>
+                <tr>
+                    <th class="cm-row-hdr">Model Predicted −</th>
+                    <td class="cm-fn">FN: {{ s.fn }} <span style="font-weight: 400; font-size: 0.73rem;">(missed)</span></td>
+                    <td class="cm-tn">TN: {{ s.tn }}</td>
+                </tr>
+            </tbody>
+        </table>
+
+        {% if s.excluded_total > 0 %}
+        <div style="margin-top: 0.7rem; padding: 0.45rem 0.7rem; background: rgba(227,179,65,0.1); border: 1px solid rgba(227,179,65,0.3); border-radius: 6px; font-size: 0.78rem; color: #e3b341;">
+            Based on {{ s.classified_total }} classified rows ({{ s.excluded_total }} excluded:
+            {{ s.excluded_ground_truth }} blank/unrecognised ground truth,
+            {{ s.excluded_prediction }} unparseable/non-binary model outputs).
         </div>
+        {% endif %}
+
+        <details style="margin-top: 0.65rem;">
+            <summary>How to read these numbers</summary>
+            <div style="margin-top: 0.4rem; font-size: 0.78rem; color: var(--muted); line-height: 1.5;">
+                <strong>Sensitivity</strong> = TP / (TP + FN) — share of actual positives caught.
+                <strong>Specificity</strong> = TN / (TN + FP) — share of actual negatives cleared.
+                <strong>PPV</strong> = TP / (TP + FP) — accuracy when the model says Positive.
+                <strong>NPV</strong> = TN / (TN + FN) — accuracy when the model says Negative.
+            </div>
+        </details>
     </div>
     {% endfor %}
 </div>

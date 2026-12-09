@@ -11,9 +11,21 @@
 .check-row input, .check-row select { width: 100%; max-width: 100%; padding: 0.35rem 0.5rem; font-size: 0.82rem; }
 .check-row .remove-btn { background: none; border: 1px solid var(--border); color: var(--muted); border-radius: 4px; cursor: pointer; padding: 0.35rem 0.6rem; font-size: 0.9rem; align-self: end; }
 .check-row .remove-btn:hover { color: var(--error); border-color: var(--error); }
-.sens-spec-row { grid-column: 1 / -1; display: flex; align-items: center; gap: 0.75rem; margin-top: -0.1rem; padding: 0.4rem 0.6rem; background: rgba(124,196,255,0.05); border: 1px solid rgba(124,196,255,0.12); border-radius: 5px; flex-wrap: wrap; }
-.sens-spec-row .ss-toggle { display: flex; align-items: center; gap: 0.3rem; font-size: 0.78rem; color: var(--muted); cursor: pointer; white-space: nowrap; }
-.sens-spec-row .ss-col-select { font-size: 0.78rem; padding: 0.2rem 0.4rem; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; color: var(--fg); }
+.sens-spec-row { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 0.45rem; margin-top: -0.1rem; padding: 0.45rem 0.65rem; background: rgba(124,196,255,0.05); border: 1px solid rgba(124,196,255,0.14); border-radius: 5px; }
+.sens-spec-row .ss-header { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.sens-spec-row .ss-toggle { display: flex; align-items: center; gap: 0.35rem; font-size: 0.78rem; color: var(--fg); cursor: pointer; white-space: nowrap; margin: 0; }
+.sens-spec-row .ss-col-select { font-size: 0.78rem; padding: 0.2rem 0.45rem; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; color: var(--fg); width: auto; }
+.sens-spec-row .ss-body { display: none; flex-direction: column; gap: 0.45rem; padding-top: 0.35rem; border-top: 1px solid rgba(124,196,255,0.12); font-size: 0.76rem; color: var(--muted); }
+.sens-spec-row .ss-body.open { display: flex; }
+.sens-spec-row .ss-summary-bar { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.sens-spec-row .ss-chip { background: rgba(0,0,0,0.22); border: 1px solid var(--border); border-radius: 4px; padding: 0.15rem 0.45rem; font-size: 0.73rem; color: var(--muted); }
+.sens-spec-row .ss-edit-btn { background: none; border: none; color: var(--accent); cursor: pointer; font-size: 0.74rem; padding: 0; text-decoration: underline; }
+.sens-spec-row .ss-vocab-panel { display: none; grid-template-columns: 1fr 1fr 1fr; gap: 0.5rem; padding: 0.5rem; background: rgba(0,0,0,0.18); border: 1px solid var(--border); border-radius: 4px; }
+.sens-spec-row .ss-vocab-panel.open { display: grid; }
+@media (max-width: 800px) { .sens-spec-row .ss-vocab-panel { grid-template-columns: 1fr; } }
+.sens-spec-row .ss-preview { background: rgba(124,196,255,0.06); border-left: 2px solid var(--accent); padding: 0.4rem 0.6rem; border-radius: 0 4px 4px 0; font-size: 0.74rem; line-height: 1.45; color: var(--muted); }
+.sens-spec-row .ss-note { font-size: 0.74rem; color: var(--muted); margin: 0; }
+.sens-spec-row .ss-warn { font-size: 0.74rem; color: #e3b341; margin: 0; }
 .ai-field-row { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 0.4rem; align-items: end; margin-bottom: 0.5rem; }
 .ai-field-row.has-range { grid-template-columns: 1fr 1fr 1fr 0.5fr 0.5fr auto; }
 .ai-field-row label { font-size: 0.72rem; color: var(--muted); margin: 0 0 0.15rem; display: block; }
@@ -889,32 +901,186 @@ function escHtml(s) {
     return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
 
-function buildSensSpecRow(id, prefix, data) {
+const SS_DEFAULT_POS = ['true', 'yes', '1', 'positive', 'present'];
+const SS_DEFAULT_NEG = ['false', 'no', '0', 'negative', 'absent'];
+const SS_HELP_URL = "{% url 'core:help_article' slug='sensitivity-and-specificity' %}";
+
+function parseCsvList(str) {
+    return String(str || '').split(',').map(s => s.trim()).filter(Boolean);
+}
+
+function defaultPredictionSource(prefix) {
+    if (prefix === 'fm') return 'model_field_value';
+    if (prefix === 'kw') return 'check_boolean';
+    return 'assessment_boolean';
+}
+
+function buildSensSpecRow(id, prefix, data, opts) {
+    opts = opts || {};
+    const fieldType = opts.fieldType || 'boolean';
+    const isBinaryEligible = (prefix === 'kw' || prefix === 'fm') || fieldType === 'boolean';
+    const cfg = (data && data.sens_spec_config) || {};
+    const posList = Array.isArray(cfg.positive_values) && cfg.positive_values.length ? cfg.positive_values : SS_DEFAULT_POS;
+    const negList = Array.isArray(cfg.negative_values) && cfg.negative_values.length ? cfg.negative_values : SS_DEFAULT_NEG;
+    const blankPolicy = cfg.blank_policy || 'exclude';
+    const caseSensitive = !!cfg.case_sensitive;
+
+    let selectedCol = (data && data.expected_output_column) || '';
+    if (!selectedCol && prefix === 'fm' && data && data.name && OUTPUT_COLUMNS.includes(data.name)) {
+        selectedCol = data.name;
+    }
+
     const colOptions = OUTPUT_COLUMNS.map(c =>
-        `<option value="${escHtml(c)}" ${data && data.expected_output_column === c ? 'selected' : ''}>${escHtml(c)}</option>`
+        `<option value="${escHtml(c)}" ${selectedCol === c ? 'selected' : ''}>${escHtml(c)}</option>`
     ).join('');
-    const checked = data && data.sens_spec ? 'checked' : '';
-    const hasCol = data && data.expected_output_column;
+    const checked = isBinaryEligible && data && data.sens_spec ? 'checked' : '';
+
+    let sourceNote = '';
+    if (prefix === 'fm') {
+        sourceNote = `<p class="ss-note"><strong>Model prediction:</strong> reads the model's actual JSON value for this field (not whether it matched ground truth) and classifies it using the Positive / Negative lists below.</p>`;
+    } else if (prefix === 'kw') {
+        sourceNote = `<p class="ss-note"><strong>Model prediction:</strong> passing this check means the model <strong>predicted Positive</strong>; failing means <strong>predicted Negative</strong>.</p>`;
+    } else {
+        sourceNote = `<p class="ss-warn"><strong>Binary prediction field only:</strong> this boolean must record whether the <em>model predicted Positive</em> (e.g. <code>model_flagged_sepsis</code>). Do not enable on a general "Is the answer correct?" field — correctness is already shown as Accuracy.</p>`;
+    }
+
     return `
-        <div class="sens-spec-row" id="${prefix}-ss-${id}">
-            <label class="ss-toggle">
-                <input type="checkbox" class="ss-enabled" id="${prefix}-ss-cb-${id}" ${checked} onchange="toggleSsCol('${prefix}', ${id})">
-                Track sensitivity / specificity
-            </label>
-            <span id="${prefix}-ss-col-wrap-${id}" style="${checked ? '' : 'display:none'}; display:${checked ? 'flex' : 'none'}; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--muted);">
-                Ground truth column:
-                <select class="ss-col-select ss-col-sel">
-                    <option value="">— select output column —</option>
-                    ${colOptions}
-                </select>
-            </span>
+        <div class="sens-spec-row" id="${prefix}-ss-${id}" data-ss-prefix="${prefix}" data-ss-id="${id}" style="${isBinaryEligible ? '' : 'display:none;'}">
+            <div class="ss-header">
+                <label class="ss-toggle">
+                    <input type="checkbox" class="ss-enabled" id="${prefix}-ss-cb-${id}" ${checked} onchange="toggleSsCol('${prefix}', ${id})">
+                    Track sensitivity / specificity
+                </label>
+                <span id="${prefix}-ss-col-wrap-${id}" style="display:${checked ? 'flex' : 'none'}; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--muted);">
+                    Ground truth column:
+                    <select class="ss-col-select ss-col-sel" onchange="this.dataset.userPicked='1'; updateSsPreview('${prefix}', ${id})">
+                        <option value="">— select output column —</option>
+                        ${colOptions}
+                    </select>
+                </span>
+                <a href="${SS_HELP_URL}" target="_blank" rel="noopener" style="margin-left:auto; font-size:0.73rem; color:var(--accent);">What is this?</a>
+            </div>
+            <div class="ss-body ${checked ? 'open' : ''}" id="${prefix}-ss-body-${id}">
+                ${sourceNote}
+                <div class="ss-summary-bar">
+                    <span class="ss-chip" id="${prefix}-ss-chip-${id}"></span>
+                    <button type="button" class="ss-edit-btn" onclick="toggleSsVocab('${prefix}', ${id})">Edit values</button>
+                </div>
+                <div class="ss-vocab-panel" id="${prefix}-ss-vocab-${id}">
+                    <div>
+                        <label>Positive values (comma-separated)</label>
+                        <input type="text" class="ss-pos-vals" value="${escHtml(posList.join(', '))}" oninput="updateSsPreview('${prefix}', ${id})">
+                    </div>
+                    <div>
+                        <label>Negative values (comma-separated)</label>
+                        <input type="text" class="ss-neg-vals" value="${escHtml(negList.join(', '))}" oninput="updateSsPreview('${prefix}', ${id})">
+                    </div>
+                    <div>
+                        <label>Blank cell handling</label>
+                        <select class="ss-blank-policy" onchange="updateSsPreview('${prefix}', ${id})">
+                            <option value="exclude" ${blankPolicy === 'exclude' ? 'selected' : ''}>Skip / Exclude (recommended)</option>
+                            <option value="negative" ${blankPolicy === 'negative' ? 'selected' : ''}>Treat blank as Negative</option>
+                        </select>
+                        <label class="case-check" style="margin-top:0.35rem;">
+                            <input type="checkbox" class="ss-case-sensitive" ${caseSensitive ? 'checked' : ''} onchange="updateSsPreview('${prefix}', ${id})">
+                            Case sensitive
+                        </label>
+                    </div>
+                </div>
+                <div class="ss-preview" id="${prefix}-ss-preview-${id}"></div>
+            </div>
         </div>`;
 }
 
 function toggleSsCol(prefix, id) {
     const cb = document.getElementById(`${prefix}-ss-cb-${id}`);
     const wrap = document.getElementById(`${prefix}-ss-col-wrap-${id}`);
+    const body = document.getElementById(`${prefix}-ss-body-${id}`);
     if (wrap) wrap.style.display = cb.checked ? 'flex' : 'none';
+    if (body) body.classList.toggle('open', cb.checked);
+    if (cb.checked) updateSsPreview(prefix, id);
+}
+
+function toggleSsVocab(prefix, id) {
+    const panel = document.getElementById(`${prefix}-ss-vocab-${id}`);
+    if (panel) panel.classList.toggle('open');
+}
+
+function updateSsPreview(prefix, id) {
+    const container = document.getElementById(`${prefix}-ss-${id}`);
+    if (!container) return;
+    const colSel = container.querySelector('.ss-col-sel');
+    const posInput = container.querySelector('.ss-pos-vals');
+    const negInput = container.querySelector('.ss-neg-vals');
+    const blankSel = container.querySelector('.ss-blank-policy');
+    const chip = document.getElementById(`${prefix}-ss-chip-${id}`);
+    const preview = document.getElementById(`${prefix}-ss-preview-${id}`);
+
+    const posList = parseCsvList(posInput ? posInput.value : '');
+    const negList = parseCsvList(negInput ? negInput.value : '');
+    const blankPolicy = blankSel ? blankSel.value : 'exclude';
+    const colName = (colSel && colSel.value) ? colSel.value : 'output_column';
+    const exPos = posList[0] || 'yes';
+    const exNeg = negList[0] || 'no';
+
+    if (chip) {
+        const blankTxt = blankPolicy === 'negative' ? 'negative' : 'skip';
+        chip.textContent = `Positive: ${posList.join(', ') || '—'} · Negative: ${negList.join(', ') || '—'} · Blanks: ${blankTxt}`;
+    }
+    if (preview) {
+        const blankDesc = blankPolicy === 'negative'
+            ? 'Blank cells are treated as <strong>Negative</strong>; unrecognised values (e.g. <code>N/A</code>) are <strong>excluded</strong>.'
+            : 'Rows with blank or unrecognised values (e.g. <code>N/A</code>) are <strong>excluded</strong> and counted separately.';
+        if (prefix === 'fm') {
+            preview.innerHTML =
+                `<strong>How each row will be classified:</strong><br>` +
+                `If <code>${escHtml(colName)}</code> is <strong>Positive</strong> (<code>${escHtml(exPos)}</code>) and the model outputs <code>${escHtml(exPos)}</code> → <strong>True Positive (TP)</strong>.<br>` +
+                `If <code>${escHtml(colName)}</code> is <strong>Negative</strong> (<code>${escHtml(exNeg)}</code>) and the model outputs <code>${escHtml(exNeg)}</code> → <strong>True Negative (TN)</strong>.<br>` +
+                blankDesc;
+        } else {
+            preview.innerHTML =
+                `<strong>How each row will be classified:</strong><br>` +
+                `If <code>${escHtml(colName)}</code> is <strong>Positive</strong> (<code>${escHtml(exPos)}</code>) and check/field is <code>true</code> → <strong>True Positive (TP)</strong>.<br>` +
+                `If <code>${escHtml(colName)}</code> is <strong>Negative</strong> (<code>${escHtml(exNeg)}</code>) and check/field is <code>false</code> → <strong>True Negative (TN)</strong>.<br>` +
+                blankDesc;
+        }
+    }
+}
+
+function setSensSpecVisibility(row, isEligible) {
+    const ssRow = row.querySelector('.sens-spec-row');
+    if (!ssRow) return;
+    ssRow.style.display = isEligible ? '' : 'none';
+    if (!isEligible) {
+        const cb = ssRow.querySelector('.ss-enabled');
+        if (cb && cb.checked) {
+            cb.checked = false;
+            toggleSsCol(ssRow.dataset.ssPrefix, ssRow.dataset.ssId);
+        }
+    }
+}
+
+function extractSensSpecFromRow(row, prefix) {
+    const ssRow = row.querySelector('.sens-spec-row');
+    if (!ssRow || ssRow.style.display === 'none') return null;
+    const ssEnabled = ssRow.querySelector('.ss-enabled');
+    const ssColSel = ssRow.querySelector('.ss-col-sel');
+    if (!ssEnabled || !ssEnabled.checked || !ssColSel || !ssColSel.value) return null;
+    const posVals = parseCsvList(ssRow.querySelector('.ss-pos-vals')?.value);
+    const negVals = parseCsvList(ssRow.querySelector('.ss-neg-vals')?.value);
+    const blankPolicy = ssRow.querySelector('.ss-blank-policy')?.value || 'exclude';
+    const caseSensitive = !!ssRow.querySelector('.ss-case-sensitive')?.checked;
+    return {
+        sens_spec: true,
+        expected_output_column: ssColSel.value,
+        sens_spec_config: {
+            prediction_source: defaultPredictionSource(prefix),
+            positive_values: posVals.length ? posVals : SS_DEFAULT_POS.slice(),
+            negative_values: negVals.length ? negVals : SS_DEFAULT_NEG.slice(),
+            blank_policy: blankPolicy,
+            case_sensitive: caseSensitive,
+        },
+    };
 }
 
 // ── keyword check builder ─────────────────────────────────────────────────
@@ -970,6 +1136,7 @@ function addCheck(data) {
     `;
     document.getElementById('checks-container').appendChild(row);
     onCheckTypeChange(id, row.querySelector('.check-type'));
+    updateSsPreview('kw', id);
 }
 
 function onCheckTypeChange(id, selectEl) {
@@ -1014,17 +1181,13 @@ function onCheckTypeChange(id, selectEl) {
 function builderToChecks() {
     return [...document.querySelectorAll('#checks-container .check-row')].map(row => {
         const type = row.querySelector('.check-type').value;
-        const ssEnabled = row.querySelector('.ss-enabled');
-        const ssColSel = row.querySelector('.ss-col-sel');
         const check = {
             name: row.querySelector('.check-name').value.trim() || `check_${Date.now()}`,
             type,
             case_sensitive: row.querySelector('.check-case').checked,
         };
-        if (ssEnabled && ssEnabled.checked && ssColSel && ssColSel.value) {
-            check.sens_spec = true;
-            check.expected_output_column = ssColSel.value;
-        }
+        const ss = extractSensSpecFromRow(row, 'kw');
+        if (ss) Object.assign(check, ss);
         const phrase = row.querySelector('.check-phrase').value.trim();
         if (type === 'contains_phrase') {
             check.target = 'full_response';
@@ -1064,16 +1227,18 @@ let fieldCount = 0;
 function addHumanField(data) {
     fieldCount++;
     const id = fieldCount;
+    const type = data ? (data.type || 'boolean') : 'boolean';
     const row = document.createElement('div');
     row.className = 'check-row';
+    row.dataset.humanFieldId = id;
     row.style.gridTemplateColumns = '1fr 1fr 1fr auto';
     row.innerHTML = `
         <div>
             <label>Field type</label>
-            <select class="hf-type">
-                <option value="boolean" ${data&&data.type==='boolean'?'selected':''}>Boolean (yes/no)</option>
-                <option value="integer" ${data&&data.type==='integer'?'selected':''}>Integer score</option>
-                <option value="text"    ${data&&data.type==='text'   ?'selected':''}>Free text</option>
+            <select class="hf-type" onchange="onHumanTypeChange(${id}, this)">
+                <option value="boolean" ${type==='boolean'?'selected':''}>Boolean (yes/no)</option>
+                <option value="integer" ${type==='integer'?'selected':''}>Integer score</option>
+                <option value="text"    ${type==='text'   ?'selected':''}>Free text</option>
             </select>
         </div>
         <div>
@@ -1088,9 +1253,15 @@ function addHumanField(data) {
             <label style="visibility:hidden">x</label>
             <button type="button" class="remove-btn" onclick="this.closest('.check-row').remove()">×</button>
         </div>
-        ${buildSensSpecRow(id, 'hf', data)}
+        ${buildSensSpecRow(id, 'hf', data, { fieldType: type })}
     `;
     document.getElementById('human-fields-container').appendChild(row);
+    updateSsPreview('hf', id);
+}
+
+function onHumanTypeChange(id, selectEl) {
+    const row = document.querySelector(`[data-human-field-id="${id}"]`);
+    setSensSpecVisibility(row, selectEl.value === 'boolean');
 }
 
 function humanToJSON() {
@@ -1100,11 +1271,9 @@ function humanToJSON() {
             type:  row.querySelector('.hf-type').value,
             label: row.querySelector('.hf-label').value.trim(),
         };
-        const ssEnabled = row.querySelector('.ss-enabled');
-        const ssColSel = row.querySelector('.ss-col-sel');
-        if (ssEnabled && ssEnabled.checked && ssColSel && ssColSel.value) {
-            f.sens_spec = true;
-            f.expected_output_column = ssColSel.value;
+        if (f.type === 'boolean') {
+            const ss = extractSensSpecFromRow(row, 'hf');
+            if (ss) Object.assign(f, ss);
         }
         return f;
     })};
@@ -1164,9 +1333,10 @@ function addAiField(data) {
             <label style="visibility:hidden">x</label>
             <button type="button" class="remove-btn" onclick="this.closest('.ai-field-row').remove()">×</button>
         </div>
-        ${buildSensSpecRow(id, 'af', data)}
+        ${buildSensSpecRow(id, 'af', data, { fieldType: type })}
     `;
     document.getElementById('ai-fields-container').appendChild(row);
+    updateSsPreview('af', id);
 }
 
 function onAiTypeChange(id, selectEl) {
@@ -1175,6 +1345,7 @@ function onAiTypeChange(id, selectEl) {
     row.querySelector('.af-min-col').style.display = isInt ? '' : 'none';
     row.querySelector('.af-max-col').style.display = isInt ? '' : 'none';
     row.classList.toggle('has-range', isInt);
+    setSensSpecVisibility(row, selectEl.value === 'boolean');
 }
 
 function aiToJSON() {
@@ -1182,11 +1353,9 @@ function aiToJSON() {
         const type = row.querySelector('.af-type').value;
         const f = { name: row.querySelector('.af-name').value.trim() || `field_${Date.now()}`, type, label: row.querySelector('.af-label').value.trim() };
         if (type === 'integer') { f.min = parseInt(row.querySelector('.af-min').value)||0; f.max = parseInt(row.querySelector('.af-max').value)||10; }
-        const ssEnabled = row.querySelector('.ss-enabled');
-        const ssColSel = row.querySelector('.ss-col-sel');
-        if (ssEnabled && ssEnabled.checked && ssColSel && ssColSel.value) {
-            f.sens_spec = true;
-            f.expected_output_column = ssColSel.value;
+        if (type === 'boolean') {
+            const ss = extractSensSpecFromRow(row, 'af');
+            if (ss) Object.assign(f, ss);
         }
         return f;
     })};
@@ -1214,12 +1383,13 @@ function addFmField(data) {
     const id = fmFieldCount;
     const row = document.createElement('div');
     row.className = 'check-row';
+    row.dataset.fmFieldId = id;
     row.style.gridTemplateColumns = '1fr 1fr auto';
     const matchType = data ? (data.match_type || 'exact') : 'exact';
     row.innerHTML = `
         <div>
             <label>Field name <span style="color:var(--muted); font-size:0.72rem;">(must match JSON key and output_ column)</span></label>
-            <input type="text" class="fm-name" placeholder="e.g. output_label" value="${data?escHtml(data.name||''):''}">
+            <input type="text" class="fm-name" placeholder="e.g. output_label" value="${data?escHtml(data.name||''):''}" oninput="syncFmSensSpecColumn(${id}, this)">
         </div>
         <div>
             <label>Match type</label>
@@ -1235,7 +1405,20 @@ function addFmField(data) {
         ${buildSensSpecRow(id, 'fm', data)}
     `;
     document.getElementById('fm-fields-container').appendChild(row);
+    updateSsPreview('fm', id);
     onFmMatchTypeChange();
+}
+
+function syncFmSensSpecColumn(id, inputEl) {
+    const row = document.querySelector(`[data-fm-field-id="${id}"]`);
+    if (!row) return;
+    const colSel = row.querySelector('.ss-col-sel');
+    if (!colSel) return;
+    const val = inputEl.value.trim();
+    if (!colSel.dataset.userPicked && OUTPUT_COLUMNS.includes(val)) {
+        colSel.value = val;
+        updateSsPreview('fm', id);
+    }
 }
 
 function onFmMatchTypeChange() {
@@ -1250,12 +1433,8 @@ function fmToJSON() {
             name: row.querySelector('.fm-name').value.trim() || `field_${Date.now()}`,
             match_type: row.querySelector('.fm-match-type').value,
         };
-        const ssEnabled = row.querySelector('.ss-enabled');
-        const ssColSel = row.querySelector('.ss-col-sel');
-        if (ssEnabled && ssEnabled.checked && ssColSel && ssColSel.value) {
-            f.sens_spec = true;
-            f.expected_output_column = ssColSel.value;
-        }
+        const ss = extractSensSpecFromRow(row, 'fm');
+        if (ss) Object.assign(f, ss);
         return f;
     });
     return {
@@ -1534,8 +1713,10 @@ function addPyField(data) {
             <label style="visibility:hidden">x</label>
             <button type="button" class="remove-btn" onclick="this.closest('.ai-field-row').remove()">×</button>
         </div>
+        ${buildSensSpecRow(id, 'pf', data, { fieldType: type })}
     `;
     document.getElementById('py-fields-container').appendChild(row);
+    updateSsPreview('pf', id);
 }
 
 function onPyTypeChange(id, selectEl) {
@@ -1544,6 +1725,7 @@ function onPyTypeChange(id, selectEl) {
     row.querySelector('.pf-min-col').style.display = isInt ? '' : 'none';
     row.querySelector('.pf-max-col').style.display = isInt ? '' : 'none';
     row.classList.toggle('has-range', isInt);
+    setSensSpecVisibility(row, selectEl.value === 'boolean');
 }
 
 function pyFieldsToJSON() {
@@ -1557,6 +1739,10 @@ function pyFieldsToJSON() {
         if (type === 'integer') {
             f.min = parseInt(row.querySelector('.pf-min').value) || 0;
             f.max = parseInt(row.querySelector('.pf-max').value) || 10;
+        }
+        if (type === 'boolean') {
+            const ss = extractSensSpecFromRow(row, 'pf');
+            if (ss) Object.assign(f, ss);
         }
         return f;
     });

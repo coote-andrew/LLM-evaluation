@@ -5165,3 +5165,286 @@ class WorkspaceUIAndInspectorTests(DjangoTestCase):
         self.client.force_login(self.outsider)
         self.assertEqual(self.client.get(url2).status_code, 404)
 
+
+class DiagnosticMetricsRedesignTests(DjangoTestCase):
+    """Tests for redesigned sensitivity/specificity diagnostic metrics."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="diag_user", password="testpass123")
+        self.tc = TestCase.objects.create(name="Sepsis Detection", created_by=self.user)
+        self.version = TestCaseVersion.objects.create(
+            test_case=self.tc,
+            version_number=1,
+            original_filename="sepsis.csv",
+            column_names=["input_note", "output_has_sepsis"],
+            input_columns=["input_note"],
+            output_columns=["output_has_sepsis"],
+            row_count=4,
+            uploaded_by=self.user,
+        )
+        self.mc = ModelConfig.objects.create(
+            name="DiagModel", provider=Provider.LOCAL, model_name="llama", created_by=self.user
+        )
+        self.pt = PromptTemplate.objects.create(
+            test_case=self.tc, name="DiagPrompt", template_text="{input_note}",
+            response_format=ResponseFormat.JSON, created_by=self.user,
+        )
+
+    def _make_run_with_rows(self, rows_spec):
+        """rows_spec: list of (gt_value, model_parsed_or_none, status, assessment_dict)."""
+        import json
+
+        run = TestRun.objects.create(
+            test_case_version=self.version, prompt_template=self.pt,
+            model_config=self.mc, prompt_snapshot=self.pt.template_text,
+            rows_total=len(rows_spec), status=RunStatus.COMPLETED, created_by=self.user,
+        )
+        created = []
+        for idx, (gt, parsed, status, assessment) in enumerate(rows_spec, start=1):
+            row = TestCaseRow.objects.create(
+                version=self.version,
+                row_number=100 + idx + run.pk.int % 10000,
+                input_fields={"input_note": f"note {idx}"},
+                expected_output_fields={"output_has_sepsis": gt},
+            )
+            trr = TestRunResult.objects.create(
+                test_run=run,
+                test_case_row=row,
+                prompt_sent="p",
+                raw_response=json.dumps(parsed) if isinstance(parsed, dict) else str(parsed or ""),
+                response_parsed=parsed,
+                status=status,
+            )
+            created.append((trr, assessment))
+        return run, created
+
+    def test_classify_binary_value_strict_rules(self):
+        from core.services.diagnostic_metrics import classify_binary_value
+
+        self.assertIs(classify_binary_value(True), True)
+        self.assertIs(classify_binary_value(False), False)
+        self.assertIs(classify_binary_value("YES"), True)
+        self.assertIs(classify_binary_value("no"), False)
+        self.assertIs(classify_binary_value(1), True)
+        self.assertIs(classify_binary_value(0.0), False)
+        # Unrecognised strings are NEVER silently coerced to Positive
+        self.assertIsNone(classify_binary_value("N/A"))
+        self.assertIsNone(classify_binary_value("unknown"))
+        self.assertIsNone(classify_binary_value("borderline"))
+        # Blank policy
+        self.assertIsNone(classify_binary_value("", blank_policy="exclude"))
+        self.assertIsNone(classify_binary_value(None, blank_policy="exclude"))
+        self.assertIs(classify_binary_value("", blank_policy="negative"), False)
+        self.assertIs(classify_binary_value(None, blank_policy="negative"), False)
+
+    def test_field_match_perfect_classifier_gets_100_sens_and_100_spec(self):
+        """Regression test: correct negatives must be TN, never FP."""
+        run, rows = self._make_run_with_rows([
+            ("yes", {"output_has_sepsis": "yes"}, ResultStatus.SUCCESS, {"output_has_sepsis": True}),
+            ("yes", {"output_has_sepsis": "yes"}, ResultStatus.SUCCESS, {"output_has_sepsis": True}),
+            ("no", {"output_has_sepsis": "no"}, ResultStatus.SUCCESS, {"output_has_sepsis": True}),
+            ("no", {"output_has_sepsis": "no"}, ResultStatus.SUCCESS, {"output_has_sepsis": True}),
+        ])
+        cfg = EvaluationConfig.objects.create(
+            test_case=self.tc,
+            name="FM Perfect",
+            eval_type=EvalType.FIELD_MATCH,
+            scoring_criteria={
+                "fields": [{
+                    "name": "output_has_sepsis",
+                    "match_type": "exact",
+                    "sens_spec": True,
+                    "expected_output_column": "output_has_sepsis",
+                    "sens_spec_config": {
+                        "prediction_source": "model_field_value",
+                        "positive_values": ["true", "yes", "1", "positive", "present"],
+                        "negative_values": ["false", "no", "0", "negative", "absent"],
+                        "blank_policy": "exclude",
+                        "case_sensitive": False,
+                    },
+                }]
+            },
+            created_by=self.user,
+        )
+        eval_run = EvaluationRun.objects.create(
+            evaluation_config=cfg, test_run=run, status=EvalRunStatus.COMPLETED, created_by=self.user
+        )
+        for trr, assessment in rows:
+            EvaluationResult.objects.create(
+                evaluation_run=eval_run, test_run_result=trr,
+                assessor_type=AssessorType.AI, assessor_id="field_match",
+                assessment=assessment,
+            )
+
+        res = compute_sens_spec(eval_run)[0]
+        self.assertEqual((res["tp"], res["fp"], res["tn"], res["fn"]), (2, 0, 2, 0))
+        self.assertEqual(res["sensitivity"], 1.0)
+        self.assertEqual(res["specificity"], 1.0)
+        self.assertEqual(res["sensitivity_pct"], 100.0)
+        self.assertEqual(res["specificity_pct"], 100.0)
+
+    def test_field_match_mixed_predictions(self):
+        run, rows = self._make_run_with_rows([
+            ("yes", {"output_has_sepsis": "yes"}, ResultStatus.SUCCESS, {"output_has_sepsis": True}),
+            ("yes", {"output_has_sepsis": "no"}, ResultStatus.SUCCESS, {"output_has_sepsis": False}),
+            ("no", {"output_has_sepsis": "no"}, ResultStatus.SUCCESS, {"output_has_sepsis": True}),
+            ("no", {"output_has_sepsis": "yes"}, ResultStatus.SUCCESS, {"output_has_sepsis": False}),
+        ])
+        cfg = EvaluationConfig.objects.create(
+            test_case=self.tc,
+            name="FM Mixed",
+            eval_type=EvalType.FIELD_MATCH,
+            scoring_criteria={
+                "fields": [{
+                    "name": "output_has_sepsis",
+                    "match_type": "exact",
+                    "sens_spec": True,
+                    "expected_output_column": "output_has_sepsis",
+                    "sens_spec_config": {"prediction_source": "model_field_value", "blank_policy": "exclude"},
+                }]
+            },
+            created_by=self.user,
+        )
+        eval_run = EvaluationRun.objects.create(
+            evaluation_config=cfg, test_run=run, status=EvalRunStatus.COMPLETED, created_by=self.user
+        )
+        for trr, assessment in rows:
+            EvaluationResult.objects.create(
+                evaluation_run=eval_run, test_run_result=trr,
+                assessor_type=AssessorType.AI, assessor_id="field_match",
+                assessment=assessment,
+            )
+        res = compute_sens_spec(eval_run)[0]
+        self.assertEqual((res["tp"], res["fp"], res["tn"], res["fn"]), (1, 1, 1, 1))
+        self.assertEqual(res["sensitivity"], 0.5)
+        self.assertEqual(res["specificity"], 0.5)
+
+    def test_custom_vocab_and_excluded_counts(self):
+        run, rows = self._make_run_with_rows([
+            ("malignant", {"output_has_sepsis": "malignant"}, ResultStatus.SUCCESS, {"output_has_sepsis": True}),
+            ("benign", {"output_has_sepsis": "benign"}, ResultStatus.SUCCESS, {"output_has_sepsis": True}),
+            ("indeterminate", {"output_has_sepsis": "malignant"}, ResultStatus.SUCCESS, {"output_has_sepsis": False}),
+            ("malignant", None, ResultStatus.ERROR, {"output_has_sepsis": False}),
+            ("", {"output_has_sepsis": "benign"}, ResultStatus.SUCCESS, {"output_has_sepsis": False}),
+        ])
+        cfg = EvaluationConfig.objects.create(
+            test_case=self.tc,
+            name="Custom Vocab",
+            eval_type=EvalType.FIELD_MATCH,
+            scoring_criteria={
+                "fields": [{
+                    "name": "output_has_sepsis",
+                    "match_type": "exact",
+                    "sens_spec": True,
+                    "expected_output_column": "output_has_sepsis",
+                    "sens_spec_config": {
+                        "prediction_source": "model_field_value",
+                        "positive_values": ["malignant"],
+                        "negative_values": ["benign"],
+                        "blank_policy": "exclude",
+                    },
+                }]
+            },
+            created_by=self.user,
+        )
+        eval_run = EvaluationRun.objects.create(
+            evaluation_config=cfg, test_run=run, status=EvalRunStatus.COMPLETED, created_by=self.user
+        )
+        for trr, assessment in rows:
+            EvaluationResult.objects.create(
+                evaluation_run=eval_run, test_run_result=trr,
+                assessor_type=AssessorType.AI, assessor_id="field_match",
+                assessment=assessment,
+            )
+        res = compute_sens_spec(eval_run)[0]
+        self.assertEqual((res["tp"], res["fp"], res["tn"], res["fn"]), (1, 0, 1, 0))
+        self.assertEqual(res["classified_total"], 2)
+        self.assertEqual(res["excluded_ground_truth"], 2)  # "indeterminate" + ""
+        self.assertEqual(res["excluded_prediction"], 1)    # ResultStatus.ERROR
+        self.assertEqual(res["excluded_total"], 3)
+
+    def test_zero_denominator_and_detail_view_shows_accuracy_and_matrix(self):
+        run, rows = self._make_run_with_rows([
+            ("yes", {"output_has_sepsis": "yes"}, ResultStatus.SUCCESS, {"output_has_sepsis": True}),
+            ("yes", {"output_has_sepsis": "no"}, ResultStatus.SUCCESS, {"output_has_sepsis": False}),
+            ("N/A", {"output_has_sepsis": "yes"}, ResultStatus.SUCCESS, {"output_has_sepsis": False}),
+        ])
+        cfg = EvaluationConfig.objects.create(
+            test_case=self.tc,
+            name="All Positive",
+            eval_type=EvalType.FIELD_MATCH,
+            scoring_criteria={
+                "fields": [{
+                    "name": "output_has_sepsis",
+                    "match_type": "exact",
+                    "sens_spec": True,
+                    "expected_output_column": "output_has_sepsis",
+                    "sens_spec_config": {
+                        "prediction_source": "model_field_value",
+                        "blank_policy": "exclude",
+                    },
+                }]
+            },
+            created_by=self.user,
+        )
+        eval_run = EvaluationRun.objects.create(
+            evaluation_config=cfg, test_run=run, status=EvalRunStatus.COMPLETED, created_by=self.user
+        )
+        for trr, assessment in rows:
+            EvaluationResult.objects.create(
+                evaluation_run=eval_run, test_run_result=trr,
+                assessor_type=AssessorType.AI, assessor_id="field_match",
+                assessment=assessment,
+            )
+
+        res = compute_sens_spec(eval_run)[0]
+        self.assertEqual(res["sensitivity"], 0.5)
+        self.assertIsNone(res["specificity"])
+
+        self.client.force_login(self.user)
+        resp = self.client.get(reverse("core:evaluationrun_detail", kwargs={"pk": eval_run.pk}))
+        self.assertEqual(resp.status_code, 200)
+        # Both Overall score/accuracy AND Diagnostic Accuracy render together
+        self.assertContains(resp, "Overall score")
+        self.assertContains(resp, "Diagnostic Accuracy")
+        self.assertContains(resp, "Model Predicted +")
+        self.assertContains(resp, "TP: 1")
+        self.assertContains(resp, "1 excluded")
+
+    def test_validation_rejects_non_boolean_and_overlapping_vocab(self):
+        from core.services.diagnostic_metrics import validate_sens_spec_criteria
+
+        errs = validate_sens_spec_criteria(EvalType.AI_JUDGE, {
+            "output_fields": [{
+                "name": "score",
+                "type": "integer",
+                "sens_spec": True,
+                "expected_output_column": "output_has_sepsis",
+            }]
+        })
+        self.assertTrue(any("only supported for boolean" in e for e in errs))
+
+        errs2 = validate_sens_spec_criteria(EvalType.FIELD_MATCH, {
+            "fields": [{
+                "name": "output_has_sepsis",
+                "match_type": "exact",
+                "sens_spec": True,
+                "expected_output_column": "output_has_sepsis",
+                "sens_spec_config": {
+                    "prediction_source": "model_field_value",
+                    "positive_values": ["yes", "maybe"],
+                    "negative_values": ["no", "MAYBE"],
+                    "case_sensitive": False,
+                },
+            }]
+        })
+        self.assertTrue(any("overlap" in e for e in errs2))
+
+    def test_help_guide_is_discoverable(self):
+        from core.services.guides import get_guide
+
+        guide = get_guide("sensitivity-and-specificity")
+        self.assertIsNotNone(guide)
+        self.assertIn("Sensitivity", guide.title)
+
+
