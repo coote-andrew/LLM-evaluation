@@ -81,15 +81,15 @@ def _project_output_columns(test_case) -> list[str]:
     """Return deduplicated output_* columns across all versions (latest first) + label columns."""
     seen: set[str] = set()
     cols: list[str] = []
-    for version in test_case.versions.order_by("-version_number"):
+    for version in test_case.versions.prefetch_related("label_columns").order_by("-version_number"):
         for col in version.output_columns or []:
             if col and col not in seen:
                 seen.add(col)
                 cols.append(col)
-    for col in test_case.label_columns.order_by("display_order", "name").values_list("name", flat=True):
-        if col and col not in seen:
-            seen.add(col)
-            cols.append(col)
+        for col in version.label_columns.all().order_by("display_order", "name"):
+            if col.name and col.name not in seen:
+                seen.add(col.name)
+                cols.append(col.name)
     return cols
 
 

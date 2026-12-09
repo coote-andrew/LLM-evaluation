@@ -5278,6 +5278,12 @@ class DiagnosticMetricsRedesignTests(DjangoTestCase):
         self.assertEqual(metrics[0]["sensitivity"], 1.0)
         self.assertEqual(metrics[0]["specificity"], 1.0)
 
+        # Edit view renders cleanly and exposes project output columns across versions
+        self.client.force_login(self.user)
+        edit_resp = self.client.get(reverse("core:evaluationconfig_edit", kwargs={"pk": cfg.pk}))
+        self.assertEqual(edit_resp.status_code, 200)
+        self.assertIn("output_has_sepsis", edit_resp.context["output_columns"])
+
     def test_field_match_perfect_classifier_gets_100_sens_and_100_spec(self):
         """Regression test: correct negatives must be TN, never FP."""
         run, rows = self._make_run_with_rows([
