@@ -1,0 +1,198 @@
+{% extends "base.html" %}
+{% block title %}New Experiment - Cicada{% endblock %}
+{% block content %}
+<style>
+    .exp-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1.25rem; }
+    .matrix-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    .matrix-table th, .matrix-table td { border: 1px solid var(--border); padding: 0.45rem 0.6rem; text-align: center; }
+    .matrix-table th.row-hdr { text-align: left; }
+    .matrix-table th { background: rgba(0,0,0,0.2); }
+    .preflight-box { background: rgba(124,196,255,0.08); border: 1px solid rgba(124,196,255,0.28); border-radius: 8px; padding: 0.85rem 1rem; margin-bottom: 1rem; font-size: 0.88rem; }
+</style>
+
+<h1>New Experiment (Multi-Pair Batch)</h1>
+<p style="color: var(--muted); margin-top: 0;">Select a dataset version, tick any subset of <strong>Prompt × Model</strong> combinations, and optionally auto-evaluate every run when it completes.</p>
+
+{% if errors %}
+<div style="background: rgba(248,81,73,0.1); border: 1px solid var(--error); border-radius: 8px; padding: 0.75rem 1rem; margin-bottom: 1rem; color: var(--error); font-size: 0.86rem;">
+    <ul style="margin: 0; padding-left: 1.2rem;">
+        {% for e in errors %}<li>{{ e }}</li>{% endfor %}
+    </ul>
+</div>
+{% endif %}
+
+<div class="exp-card">
+    <form method="get" style="display: flex; gap: 0.75rem; align-items: end; flex-wrap: wrap;">
+        <div style="flex: 1; min-width: 260px;">
+            <label style="display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 0.25rem;">1. Dataset version</label>
+            <select name="version" onchange="this.form.submit()" style="width: 100%; max-width: 520px; padding: 0.45rem 0.65rem;">
+                {% for v in versions %}
+                <option value="{{ v.pk }}" {% if selected_version and v.pk == selected_version.pk %}selected{% endif %}>
+                    {{ v.test_case.name }} — v{{ v.version_number }} ({{ v.row_count }} rows){% if v.test_case.contains_phi %} [PHI]{% endif %}
+                </option>
+                {% endfor %}
+            </select>
+        </div>
+    </form>
+</div>
+
+{% if selected_version %}
+<form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="test_case_version" value="{{ selected_version.pk }}">
+
+    <div class="exp-card">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+            <div>
+                <label style="display: block; font-weight: 600; font-size: 0.86rem; margin-bottom: 0.25rem;">Experiment name</label>
+                <input type="text" name="name" required value="{{ post_data.name|default:'' }}" placeholder="e.g. Sepsis prompt ablation (Dec)" style="width: 100%; padding: 0.45rem 0.65rem;">
+            </div>
+            <div>
+                <label style="display: block; font-weight: 600; font-size: 0.86rem; margin-bottom: 0.25rem;">Auto-evaluate each run on completion (optional)</label>
+                <select name="auto_eval_config" style="width: 100%; padding: 0.45rem 0.65rem;">
+                    <option value="">None — run prompts only</option>
+                    {% for cfg in eval_configs %}
+                    <option value="{{ cfg.pk }}" {% if post_data.auto_eval_config == cfg.pk|stringformat:"s" %}selected{% endif %}>
+                        {{ cfg.name }} · v{{ cfg.version_number }} ({{ cfg.get_eval_type_display }})
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+        </div>
+        <div style="margin-top: 0.75rem;">
+            <label style="display: block; font-weight: 600; font-size: 0.86rem; margin-bottom: 0.25rem;">Notes (optional)</label>
+            <input type="text" name="description" value="{{ post_data.description|default:'' }}" placeholder="Hypothesis or notes for this benchmark" style="width: 100%; padding: 0.45rem 0.65rem;">
+        </div>
+    </div>
+
+    <div class="exp-card">
+        <div style="font-weight: 600; margin-bottom: 0.6rem;">2. Rows to run (applied consistently across all pairs)</div>
+        <div style="display: flex; gap: 1rem; flex-wrap: wrap; align-items: center;">
+            <label style="cursor: pointer;"><input type="radio" name="selection_mode" value="all" {% if post_data.selection_mode|default:'all' == 'all' %}checked{% endif %} onchange="updatePreflight()"> All rows ({{ selected_version.row_count }})</label>
+            <label style="cursor: pointer;">
+                <input type="radio" name="selection_mode" value="first_n" {% if post_data.selection_mode == 'first_n' %}checked{% endif %} onchange="updatePreflight()"> First N:
+                <input type="number" name="row_limit" id="exp-row-limit" min="1" max="{{ selected_version.row_count }}" value="{{ post_data.row_limit|default:'10' }}" style="width: 80px; padding: 0.2rem 0.4rem;" oninput="updatePreflight()">
+            </label>
+            <label style="cursor: pointer;">
+                <input type="radio" name="selection_mode" value="custom" {% if post_data.selection_mode == 'custom' %}checked{% endif %} onchange="updatePreflight()"> Specific rows/ranges:
+                <input type="text" name="row_selection" id="exp-row-spec" value="{{ post_data.row_selection|default:'' }}" placeholder="e.g. 1, 2, 3-7" style="width: 170px; padding: 0.2rem 0.4rem;" oninput="updatePreflight()">
+            </label>
+            <label style="cursor: pointer; margin-left: auto;">
+                <input type="checkbox" name="only_labelled_rows" id="exp-only-labelled" {% if post_data.only_labelled_rows %}checked{% endif %} onchange="updatePreflight()">
+                Only labelled rows ({{ labelled_count }} available)
+            </label>
+        </div>
+    </div>
+
+    <div class="exp-card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.65rem; flex-wrap: wrap; gap: 0.5rem;">
+            <div style="font-weight: 600;">3. Select Prompt × Model pairs</div>
+            <div style="display: flex; gap: 0.4rem;">
+                <button type="button" class="btn btn-sm btn-secondary" onclick="toggleAllPairs(true)">Select all</button>
+                <button type="button" class="btn btn-sm btn-secondary" onclick="toggleAllPairs(false)">Clear all</button>
+            </div>
+        </div>
+
+        {% if prompts and models %}
+        <div style="overflow-x: auto;">
+        <table class="matrix-table">
+            <thead>
+                <tr>
+                    <th class="row-hdr">Prompt \ Model</th>
+                    {% for m in models %}
+                    <th>
+                        <div>{{ m.name }}</div>
+                        <div style="font-size: 0.72rem; font-weight: 400; color: var(--muted);">{{ m.model_name }}</div>
+                        {% if selected_version.test_case.contains_phi and not m.is_phi_approved %}
+                        <div style="font-size: 0.7rem; color: var(--warning);">🔒 Not PHI-approved</div>
+                        {% else %}
+                        <button type="button" style="font-size: 0.7rem; background: none; border: none; color: var(--accent); cursor: pointer; padding: 0;" onclick="toggleCol('{{ m.pk }}')">toggle col</button>
+                        {% endif %}
+                    </th>
+                    {% endfor %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for p in prompts %}
+                <tr>
+                    <th class="row-hdr">
+                        <strong>{{ p.name }}</strong> <span style="color: var(--muted); font-weight: 400;">v{{ p.version_number }}</span>
+                        <button type="button" style="font-size: 0.7rem; background: none; border: none; color: var(--accent); cursor: pointer; margin-left: 0.4rem;" onclick="toggleRow('{{ p.pk }}')">toggle row</button>
+                    </th>
+                    {% for m in models %}
+                    {% with pair_val=p.pk|stringformat:"s"|add:":"|add:m.pk|stringformat:"s" %}
+                    <td>
+                        {% if selected_version.test_case.contains_phi and not m.is_phi_approved %}
+                        <input type="checkbox" disabled title="Model is not PHI-approved">
+                        {% else %}
+                        <input type="checkbox" class="pair-cb" name="pairs" value="{{ p.pk }}:{{ m.pk }}"
+                               data-prompt="{{ p.pk }}" data-model="{{ m.pk }}"
+                               {% if pair_val in selected_pairs %}checked{% endif %}
+                               onchange="updatePreflight()">
+                        {% endif %}
+                    </td>
+                    {% endwith %}
+                    {% endfor %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        </div>
+        {% else %}
+        <p style="color: var(--muted);">Add at least one active prompt template on this project and one active model config to build an experiment.</p>
+        {% endif %}
+    </div>
+
+    <div class="preflight-box" id="preflight-box">
+        <strong id="preflight-summary">0 runs selected</strong>
+        <div id="preflight-warn" style="color: var(--warning); font-size: 0.82rem; margin-top: 0.25rem; display: none;"></div>
+    </div>
+
+    <button type="submit" class="btn">Launch Experiment</button>
+    <a href="{% url 'core:experiment_list' %}" class="btn btn-secondary" style="margin-left: 0.5rem;">Cancel</a>
+</form>
+
+<script>
+const DATASET_ROWS = {{ selected_version.row_count }};
+const LABELLED_ROWS = {{ labelled_count }};
+
+function toggleAllPairs(checked) {
+    document.querySelectorAll('.pair-cb:not(:disabled)').forEach(cb => cb.checked = checked);
+    updatePreflight();
+}
+function toggleRow(pid) {
+    const boxes = [...document.querySelectorAll(`.pair-cb[data-prompt="${pid}"]:not(:disabled)`)];
+    const allChecked = boxes.every(b => b.checked);
+    boxes.forEach(b => b.checked = !allChecked);
+    updatePreflight();
+}
+function toggleCol(mid) {
+    const boxes = [...document.querySelectorAll(`.pair-cb[data-model="${mid}"]:not(:disabled)`)];
+    const allChecked = boxes.every(b => b.checked);
+    boxes.forEach(b => b.checked = !allChecked);
+    updatePreflight();
+}
+function updatePreflight() {
+    const count = document.querySelectorAll('.pair-cb:checked').length;
+    const mode = (document.querySelector('input[name="selection_mode"]:checked') || {}).value || 'all';
+    const onlyLbl = document.getElementById('exp-only-labelled')?.checked;
+    let rows = onlyLbl ? LABELLED_ROWS : DATASET_ROWS;
+    if (mode === 'first_n') {
+        const n = parseInt(document.getElementById('exp-row-limit')?.value || '0', 10) || 0;
+        rows = Math.min(rows, n);
+    }
+    const calls = count * rows;
+    document.getElementById('preflight-summary').textContent =
+        `${count} run${count === 1 ? '' : 's'} × ${rows} row${rows === 1 ? '' : 's'} ≈ ${calls.toLocaleString()} total LLM calls`;
+    const warn = document.getElementById('preflight-warn');
+    if (calls > 5000) {
+        warn.style.display = '';
+        warn.textContent = `Heads up: this batch will make ~${calls.toLocaleString()} LLM calls. Consider testing First N rows first.`;
+    } else {
+        warn.style.display = 'none';
+    }
+}
+updatePreflight();
+</script>
+{% endif %}
+{% endblock %}

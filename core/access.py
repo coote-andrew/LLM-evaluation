@@ -5,6 +5,7 @@ from django.db.models import Q
 from core.models import (
     EvaluationConfig,
     EvaluationRun,
+    Experiment,
     ModelConfig,
     Project,
     PromptTemplate,
@@ -115,4 +116,16 @@ def visible_test_runs(user):
 def visible_evaluation_runs(user):
     return EvaluationRun.objects.filter(
         test_run__test_case_version__test_case__in=visible_projects(user)
+    )
+
+
+def visible_experiments(user):
+    return Experiment.objects.filter(
+        test_case_version__test_case__in=visible_projects(user)
+    )
+
+
+def editable_experiments(user):
+    return Experiment.objects.filter(
+        test_case_version__test_case__in=editable_projects(user)
     )

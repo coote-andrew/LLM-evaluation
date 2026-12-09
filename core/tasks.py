@@ -23,6 +23,7 @@ from core.access import visible_model_configs, visible_projects
 from core.models import (
     AssessorType,
     EvalRunStatus,
+    EvalType,
     EvaluationResult,
     EvaluationRun,
     ResultStatus,
@@ -429,6 +430,7 @@ def execute_test_run(self, run_id: str, segment_id: str | None = None) -> None:
             segment.status = RunStatus.COMPLETED
             run.status = RunStatus.COMPLETED
             run.save(update_fields=["status"])
+            _trigger_experiment_auto_eval(run)
         else:
             segment.status = RunStatus.CANCELLED
 
@@ -473,6 +475,38 @@ def execute_test_run(self, run_id: str, segment_id: str | None = None) -> None:
         )
         close_old_connections()
         connections.close_all()
+
+
+def _trigger_experiment_auto_eval(run: TestRun) -> None:
+    """If the run belongs to an Experiment with auto_eval_config, dispatch it once."""
+    if not run.experiment_id:
+        return
+    exp = run.experiment
+    if not exp or not exp.auto_eval_config_id:
+        return
+    cfg = exp.auto_eval_config
+    if cfg.eval_type == EvalType.HUMAN:
+        return
+
+    task_map = {
+        EvalType.KEYWORD_MATCH: execute_keyword_eval,
+        EvalType.FIELD_MATCH: execute_field_match_eval,
+        EvalType.AI_JUDGE: execute_ai_judge_eval,
+        EvalType.PYTHON_EVAL: execute_python_eval,
+    }
+    eval_task = task_map.get(cfg.eval_type)
+    if eval_task is None:
+        return
+
+    eval_run, created = EvaluationRun.objects.get_or_create(
+        evaluation_config=cfg,
+        test_run=run,
+        defaults={"created_by": run.created_by},
+    )
+    if created:
+        from core.services.task_dispatch import dispatch_task
+
+        dispatch_task(eval_task, str(eval_run.pk))
 
 
 # ---------------------------------------------------------------------------

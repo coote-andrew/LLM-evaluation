@@ -82,6 +82,7 @@
         <a href="{% url 'core:testcase_edit' pk=test_case.pk %}" class="btn">Edit Project</a>
         <a href="{% url 'core:testcase_upload' %}?test_case={{ test_case.pk }}" class="btn">Upload New Version</a>
         <a href="{% url 'core:testrun_list' %}?project={{ test_case.pk }}" class="btn btn-secondary">View Runs</a>
+        <a href="{% url 'core:experiment_create' %}?test_case={{ test_case.pk }}" class="btn btn-secondary">+ New Experiment</a>
         <a href="{% url 'core:prompttemplate_create' test_case_id=test_case.pk %}" class="btn btn-secondary">Add Prompt Template</a>
         <a href="{% url 'core:evaluationconfig_create' test_case_id=test_case.pk %}" class="btn btn-secondary">Add Eval Config</a>
     </div>

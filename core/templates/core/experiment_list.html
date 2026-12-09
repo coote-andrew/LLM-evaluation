@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Experiments - Cicada{% endblock %}
+{% block content %}
+<div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 1rem; margin-bottom: 1.25rem;">
+    <div>
+        <h1 style="margin: 0;">Experiments</h1>
+        <p style="margin: 0.25rem 0 0; color: var(--muted); font-size: 0.88rem;">
+            Multi-pair (prompt × model) batch benchmarks with side-by-side comparison.
+        </p>
+    </div>
+    <div style="display: flex; gap: 0.5rem;">
+        <a href="{% url 'core:experiment_create' %}" class="btn">+ New Experiment</a>
+        <a href="{% url 'core:testrun_list' %}" class="btn btn-secondary">All Single Runs</a>
+    </div>
+</div>
+
+{% if experiments %}
+<table style="width: 100%; border-collapse: collapse;">
+    <thead>
+        <tr>
+            <th>Experiment</th>
+            <th>Project / Version</th>
+            <th>Pairs (Runs)</th>
+            <th>Row Selection</th>
+            <th>Auto-Eval</th>
+            <th>Created</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for exp in experiments %}
+        <tr>
+            <td><a href="{% url 'core:experiment_detail' pk=exp.pk %}"><strong>{{ exp.name }}</strong></a></td>
+            <td>{{ exp.test_case_version.test_case.name }} · v{{ exp.test_case_version.version_number }}</td>
+            <td>{{ exp.runs.count }}</td>
+            <td><code>{{ exp.row_selection_spec|default:"all" }}</code>{% if exp.only_labelled_rows %} <span style="font-size:0.75rem; color:var(--muted);">(labelled only)</span>{% endif %}</td>
+            <td>{% if exp.auto_eval_config %}{{ exp.auto_eval_config.name }}{% else %}<span style="color:var(--muted);">—</span>{% endif %}</td>
+            <td style="color: var(--muted);">{{ exp.created_at|date:"d M Y H:i" }}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% include "core/_pagination_bar.html" %}
+{% else %}
+<p style="color: var(--muted);">No experiments yet. Click <strong>+ New Experiment</strong> to benchmark multiple prompt × model pairs at once.</p>
+{% endif %}
+{% endblock %}

@@ -32,6 +32,15 @@ from core.views.dataset_editor import (
     TestCaseRowHistoryView,
     TestCaseVersionDataView,
 )
+from core.views.experiments import (
+    ExperimentCancelView,
+    ExperimentCreateView,
+    ExperimentDetailView,
+    ExperimentEvaluateAllView,
+    ExperimentListView,
+    ExperimentRowCompareView,
+    ExportExperimentComparisonView,
+)
 from core.views.labelling import (
     DatasetLabelColumnCreateView,
     DatasetLabelColumnDeleteView,
@@ -174,6 +183,13 @@ urlpatterns = [
         name="testrun_result_inspect",
     ),
     path("runs/<uuid:pk>/export/", ExportTestRunView.as_view(), name="testrun_export"),
+    path("experiments/", ExperimentListView.as_view(), name="experiment_list"),
+    path("experiments/create/", ExperimentCreateView.as_view(), name="experiment_create"),
+    path("experiments/<uuid:pk>/", ExperimentDetailView.as_view(), name="experiment_detail"),
+    path("experiments/<uuid:pk>/compare/", ExperimentRowCompareView.as_view(), name="experiment_compare"),
+    path("experiments/<uuid:pk>/evaluate-all/", ExperimentEvaluateAllView.as_view(), name="experiment_evaluate_all"),
+    path("experiments/<uuid:pk>/cancel/", ExperimentCancelView.as_view(), name="experiment_cancel"),
+    path("experiments/<uuid:pk>/export/", ExportExperimentComparisonView.as_view(), name="experiment_export"),
     path("runs/<uuid:test_run_id>/evaluate/", EvaluationRunCreateView.as_view(), name="evaluationrun_create"),
     path("evaluations/", EvaluationRunListView.as_view(), name="evaluationrun_list"),
     path("evaluations/<uuid:pk>/", EvaluationRunDetailView.as_view(), name="evaluationrun_detail"),

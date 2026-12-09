@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Compare — {{ experiment.name }}{% endblock %}
+{% block content %}
+<div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 1rem; margin-bottom: 1rem;">
+    <div>
+        <h1 style="margin: 0;">Row-by-Row Comparison — {{ experiment.name }}</h1>
+        <p style="margin: 0.25rem 0 0; color: var(--muted); font-size: 0.85rem;">
+            Showing {{ total_matching_rows }} matching row{{ total_matching_rows|pluralize }}{% if disagreements_only %} (disagreements only){% endif %}.
+        </p>
+    </div>
+    <div style="display: flex; gap: 0.5rem;">
+        <a href="{% url 'core:experiment_detail' pk=experiment.pk %}" class="btn btn-sm btn-secondary">← Back to Summary</a>
+    </div>
+</div>
+
+<form method="get" style="background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.85rem 1rem; margin-bottom: 1.25rem; display: flex; gap: 1rem; flex-wrap: wrap; align-items: center;">
+    {% if eval_configs_seen %}
+    <label style="font-size: 0.82rem; color: var(--muted);">
+        Eval config:
+        <select name="eval_config" style="margin-left: 0.3rem; padding: 0.25rem 0.5rem; font-size: 0.82rem;">
+            {% for cfg in eval_configs_seen %}
+            <option value="{{ cfg.pk }}" {% if selected_eval_config and cfg.pk == selected_eval_config.pk %}selected{% endif %}>{{ cfg.name }} · v{{ cfg.version_number }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    {% endif %}
+
+    <label style="font-size: 0.84rem; cursor: pointer; display: flex; align-items: center; gap: 0.35rem;">
+        <input type="checkbox" name="disagreements_only" value="1" {% if disagreements_only %}checked{% endif %}>
+        Show disagreements only
+    </label>
+
+    <button type="submit" class="btn btn-sm">Apply</button>
+</form>
+
+{% for item in page_obj %}
+<div style="background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.15rem; margin-bottom: 1rem;">
+    <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.65rem; flex-wrap: wrap; gap: 0.5rem;">
+        <div>
+            <strong>Row #{{ item.row.row_number }}</strong>
+            {% if item.display_id %}<span class="row-id-badge" style="margin-left: 0.4rem;">{{ item.display_id }}</span>{% endif %}
+        </div>
+        {% if item.row.expected_output_fields %}
+        <div style="font-size: 0.8rem; color: var(--muted);">
+            Expected: {% for k, v in item.row.expected_output_fields.items %}<code>{{ k }}={{ v }}</code>{% if not forloop.last %}, {% endif %}{% endfor %}
+        </div>
+        {% endif %}
+    </div>
+
+    <details style="margin-bottom: 0.75rem;">
+        <summary style="cursor: pointer; color: var(--accent); font-size: 0.8rem;">Input fields</summary>
+        <div style="margin-top: 0.4rem; background: rgba(0,0,0,0.18); border: 1px solid var(--border); border-radius: 5px; padding: 0.55rem 0.75rem; font-size: 0.8rem; white-space: pre-wrap;">{% for k, v in item.row.input_fields.items %}<strong>{{ k }}:</strong> {{ v }}{% if not forloop.last %}
+{% endif %}{% endfor %}</div>
+    </details>
+
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.75rem;">
+        {% for c in item.cells %}
+        <div style="border: 1px solid var(--border); border-radius: 6px; padding: 0.65rem 0.8rem; background: rgba(0,0,0,0.14);">
+            <div style="font-size: 0.78rem; font-weight: 600; margin-bottom: 0.35rem;">
+                #{{ c.run.experiment_order }} {{ c.run.prompt_template.name }} × {{ c.run.model_config.name }}
+            </div>
+            {% if c.assessment %}
+            <div style="margin-bottom: 0.4rem; font-size: 0.76rem;">
+                {% for k, v in c.assessment.items %}
+                <span style="display: inline-block; margin-right: 0.4rem; {% if v == True %}color: var(--success);{% elif v == False %}color: var(--error);{% endif %}">
+                    {{ k }}: {{ v }}
+                </span>
+                {% endfor %}
+            </div>
+            {% endif %}
+            <div class="text-preview text-preview-mono" style="font-size: 0.78rem;">{% if c.result %}{{ c.result.raw_response|default:c.result.error_message|default:"—" }}{% else %}<span style="color:var(--muted);">Not run</span>{% endif %}</div>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+{% empty %}
+<p style="color: var(--muted);">No rows match the current filter.</p>
+{% endfor %}
+
+{% include "core/_pagination_bar.html" %}
+{% endblock %}

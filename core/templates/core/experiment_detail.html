@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}{{ experiment.name }} - Experiment{% endblock %}
+{% block content %}
+<div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 1rem; margin-bottom: 1rem;">
+    <div>
+        <h1 style="margin: 0;">{{ experiment.name }}</h1>
+        <p style="margin: 0.25rem 0 0; color: var(--muted); font-size: 0.86rem;">
+            {{ experiment.test_case_version.test_case.name }} · v{{ experiment.test_case_version.version_number }}
+            · Rows: <code>{{ experiment.row_selection_spec|default:"all" }}</code>
+            {% if experiment.only_labelled_rows %} · <em>Labelled rows only</em>{% endif %}
+        </p>
+        {% if experiment.description %}<p style="margin: 0.25rem 0 0; font-size: 0.85rem; color: var(--muted);">{{ experiment.description }}</p>{% endif %}
+    </div>
+    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+        <a href="{% url 'core:experiment_compare' pk=experiment.pk %}{% if selected_eval_config %}?eval_config={{ selected_eval_config.pk }}{% endif %}" class="btn btn-sm">Side-by-Side Row Compare</a>
+        <a href="{% url 'core:experiment_export' pk=experiment.pk %}{% if selected_eval_config %}?eval_config={{ selected_eval_config.pk }}{% endif %}" class="btn btn-sm btn-secondary">↓ Export Excel (.xlsx)</a>
+        {% if has_active and can_edit %}
+        <form method="post" action="{% url 'core:experiment_cancel' pk=experiment.pk %}" style="display: inline;" onsubmit="return confirm('Cancel all active runs in this experiment?');">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-secondary" style="color: var(--error); border-color: var(--error);">✕ Cancel active runs</button>
+        </form>
+        {% endif %}
+        <a href="{% url 'core:experiment_list' %}" class="btn btn-sm btn-secondary">← All Experiments</a>
+    </div>
+</div>
+
+<div style="display: flex; gap: 1rem; flex-wrap: wrap; align-items: center; margin-bottom: 1.25rem;">
+    {% if eval_configs_seen %}
+    <form method="get" style="display: flex; gap: 0.45rem; align-items: center;">
+        <label style="font-size: 0.82rem; color: var(--muted);">Compare scores on:</label>
+        <select name="eval_config" onchange="this.form.submit()" style="padding: 0.3rem 0.55rem; font-size: 0.84rem;">
+            {% for cfg in eval_configs_seen %}
+            <option value="{{ cfg.pk }}" {% if selected_eval_config and cfg.pk == selected_eval_config.pk %}selected{% endif %}>
+                {{ cfg.name }} · v{{ cfg.version_number }}
+            </option>
+            {% endfor %}
+        </select>
+    </form>
+    {% endif %}
+
+    {% if can_edit and project_eval_configs %}
+    <form method="post" action="{% url 'core:experiment_evaluate_all' pk=experiment.pk %}" style="display: flex; gap: 0.45rem; align-items: center; margin-left: auto;">
+        {% csrf_token %}
+        <select name="evaluation_config" style="padding: 0.3rem 0.55rem; font-size: 0.84rem;">
+            {% for cfg in project_eval_configs %}
+            <option value="{{ cfg.pk }}">{{ cfg.name }} · v{{ cfg.version_number }}</option>
+            {% endfor %}
+        </select>
+        <button type="submit" class="btn btn-sm btn-secondary">+ Evaluate all completed runs</button>
+    </form>
+    {% endif %}
+</div>
+
+<h2 style="font-size: 1rem; margin-bottom: 0.6rem;">Summary Leaderboard</h2>
+<div style="overflow-x: auto; margin-bottom: 1.5rem;">
+<table style="width: 100%; border-collapse: collapse; font-size: 0.86rem;">
+    <thead>
+        <tr>
+            <th>#</th>
+            <th>Prompt</th>
+            <th>Model</th>
+            <th>Status</th>
+            <th>Score</th>
+            <th>Sens / Spec</th>
+            <th>Errors</th>
+            <th>Avg Latency</th>
+            <th>Runtime</th>
+            <th>Est. Cost</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for s in summary_rows %}
+        <tr>
+            <td><a href="{% url 'core:testrun_detail' pk=s.run.pk %}">#{{ s.run.experiment_order|default:forloop.counter }}</a></td>
+            <td><strong>{{ s.run.prompt_template.name }}</strong> <span style="color:var(--muted);">v{{ s.run.prompt_template.version_number }}</span></td>
+            <td>{{ s.run.model_config.name }}</td>
+            <td>
+                <span class="badge badge-{{ s.run.status }}">{{ s.run.get_status_display }}</span>
+                <span style="font-size: 0.76rem; color: var(--muted);">{{ s.run.rows_completed }}/{{ s.run.rows_total }}</span>
+            </td>
+            <td>
+                {% if s.accuracy %}
+                <a href="{% url 'core:evaluationrun_detail' pk=s.eval_run.pk %}" style="font-weight: 700; color: {% if s.accuracy.pct >= 80 %}var(--success){% elif s.accuracy.pct >= 50 %}#e3b341{% else %}var(--error){% endif %};">
+                    {{ s.accuracy.pct }}%
+                </a>
+                {% else %}<span style="color:var(--muted);">—</span>{% endif %}
+            </td>
+            <td style="font-size: 0.8rem; color: var(--muted);">{{ s.sens_spec_summary|default:"—" }}</td>
+            <td>{% if s.run.rows_failed %}<span style="color:var(--error);">{{ s.run.rows_failed }}</span>{% else %}0{% endif %}</td>
+            <td>{% if s.avg_latency_ms is not None %}{{ s.avg_latency_ms }} ms{% else %}—{% endif %}</td>
+            <td>{% if s.run.total_duration_seconds is not None %}{{ s.run.total_duration_seconds|floatformat:1 }}s{% else %}—{% endif %}</td>
+            <td>{{ s.cost_display }}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+</div>
+
+{% if heatmap_rows %}
+<h2 style="font-size: 1rem; margin-bottom: 0.6rem;">Prompt × Model Matrix</h2>
+<div style="overflow-x: auto;">
+<table style="border-collapse: collapse; font-size: 0.84rem;">
+    <thead>
+        <tr>
+            <th style="text-align: left; padding: 0.5rem 0.75rem; border: 1px solid var(--border); background: rgba(0,0,0,0.2);">Prompt \ Model</th>
+            {% for m in heatmap_models %}
+            <th style="padding: 0.5rem 0.75rem; border: 1px solid var(--border); background: rgba(0,0,0,0.2);">{{ m.name }}</th>
+            {% endfor %}
+        </tr>
+    </thead>
+    <tbody>
+        {% for hrow in heatmap_rows %}
+        <tr>
+            <th style="text-align: left; padding: 0.5rem 0.75rem; border: 1px solid var(--border);">{{ hrow.prompt.name }} <span style="color:var(--muted); font-weight:400;">v{{ hrow.prompt.version_number }}</span></th>
+            {% for cell in hrow.cells %}
+            <td style="padding: 0.5rem 0.85rem; border: 1px solid var(--border); text-align: center; {% if cell and cell.accuracy_pct is not None %}{% if cell.accuracy_pct >= 80 %}background: rgba(63,185,80,0.16);{% elif cell.accuracy_pct >= 50 %}background: rgba(227,179,65,0.14);{% else %}background: rgba(248,81,73,0.14);{% endif %}{% endif %}">
+                {% if cell %}
+                <a href="{% url 'core:testrun_detail' pk=cell.run.pk %}" style="text-decoration: none; color: inherit; font-weight: 600;">
+                    {% if cell.accuracy_pct is not None %}{{ cell.accuracy_pct }}%{% else %}{{ cell.run.get_status_display }}{% endif %}
+                </a>
+                {% else %}
+                <span style="color: var(--muted);">—</span>
+                {% endif %}
+            </td>
+            {% endfor %}
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+</div>
+{% endif %}
+
+{% if has_active %}
+<script>setTimeout(() => location.reload(), 8000);</script>
+{% endif %}
+{% endblock %}

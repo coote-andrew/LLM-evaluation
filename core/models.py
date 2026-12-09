@@ -792,6 +792,18 @@ class TestRun(models.Model):
         default=False,
         help_text="If true, only run rows that have at least one non-empty expected output label.",
     )
+    experiment = models.ForeignKey(
+        'Experiment',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='runs',
+    )
+    experiment_order = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Display order of this run within its parent Experiment.",
+    )
     skip_rows_from_parent = models.BooleanField(
         default=False,
         help_text="If true, skip rows already processed in parent run",
@@ -1111,3 +1123,43 @@ class TestRunResult(models.Model):
 
     def __str__(self):
         return f"Result row {self.test_case_row.row_number} - {self.status}"
+
+
+class Experiment(models.Model):
+    """A named batch of (prompt_template, model_config) TestRuns on one dataset version."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default="")
+    test_case_version = models.ForeignKey(
+        TestCaseVersion,
+        on_delete=models.CASCADE,
+        related_name='experiments',
+    )
+    row_selection_spec = models.TextField(
+        blank=True,
+        default="",
+        help_text="Row selection applied consistently to every child TestRun.",
+    )
+    only_labelled_rows = models.BooleanField(default=False)
+    auto_eval_config = models.ForeignKey(
+        EvaluationConfig,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='auto_experiments',
+        help_text="Optional immutable EvaluationConfig revision automatically run on each child run upon completion.",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='created_experiments',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return self.name

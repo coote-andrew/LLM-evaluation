@@ -577,3 +577,145 @@ def build_evaluation_run_excel(
         row_count_hint=row_count_hint,
         truncation_counter=truncation_counter,
     )
+
+
+def build_experiment_comparison_xlsx(
+    experiment,
+    summary_rows: list[dict],
+    row_comparisons: list[dict],
+    run_labels: list[str],
+    *,
+    input_columns: list[str],
+    output_columns: list[str],
+    id_column: str = "",
+    exported_by: str = "",
+) -> bytes:
+    """Build a multi-sheet .xlsx workbook comparing all child runs of an Experiment."""
+    wb = Workbook()
+    truncation_counter: dict[str, Any] = {"count": 0, "examples": []}
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill(start_color="1F2937", end_color="1F2937", fill_type="solid")
+
+    # Sheet 1: Summary Leaderboard
+    ws_sum = wb.active
+    ws_sum.title = "Summary"
+    sum_headers = [
+        "Order",
+        "Run ID",
+        "Prompt",
+        "Prompt Version",
+        "Model",
+        "Status",
+        "Rows Completed",
+        "Errors",
+        "Accuracy %",
+        "Sensitivity / Specificity",
+        "Avg Latency (ms)",
+        "Duration (s)",
+        "Input Tokens",
+        "Output Tokens",
+        "Est. Cost (AUD)",
+    ]
+    ws_sum.append(sum_headers)
+    for col_idx in range(1, len(sum_headers) + 1):
+        cell = ws_sum.cell(row=1, column=col_idx)
+        cell.font = header_font
+        cell.fill = header_fill
+
+    for s in summary_rows:
+        run = s["run"]
+        ws_sum.append([
+            sanitise_excel_value(run.experiment_order or ""),
+            sanitise_excel_value(str(run.id)[:8]),
+            sanitise_excel_value(run.prompt_template.name),
+            sanitise_excel_value(f"v{run.prompt_template.version_number}"),
+            sanitise_excel_value(run.model_config.name),
+            sanitise_excel_value(run.get_status_display()),
+            run.rows_completed,
+            run.rows_failed or 0,
+            s["accuracy_pct"] if s["accuracy_pct"] is not None else "",
+            sanitise_excel_value(s["sens_spec_summary"]),
+            s["avg_latency_ms"] if s["avg_latency_ms"] is not None else "",
+            round(run.total_duration_seconds, 2) if run.total_duration_seconds is not None else "",
+            run.total_input_tokens or 0,
+            run.total_output_tokens or 0,
+            sanitise_excel_value(s["cost_display"]),
+        ])
+    ws_sum.freeze_panes = "A2"
+
+    # Sheet 2: Row Comparison
+    ws_rows = wb.create_sheet(title="Row Comparison")
+    row_headers = ["row_number"]
+    if id_column:
+        row_headers.append(f"id ({id_column})")
+    row_headers.extend(input_columns)
+    row_headers.extend(output_columns)
+    for lbl in run_labels:
+        row_headers.append(f"{lbl} — response")
+        row_headers.append(f"{lbl} — score")
+
+    ws_rows.append(row_headers)
+    for col_idx in range(1, len(row_headers) + 1):
+        cell = ws_rows.cell(row=1, column=col_idx)
+        cell.font = header_font
+        cell.fill = header_fill
+
+    for item in row_comparisons:
+        row_obj = item["row"]
+        vals: list[Any] = [row_obj.row_number]
+        if id_column:
+            vals.append(sanitise_excel_value(item.get("display_id", "")))
+        for col in input_columns:
+            vals.append(
+                sanitise_excel_value(
+                    (row_obj.input_fields or {}).get(col, ""),
+                    truncation_counter=truncation_counter,
+                    cell_label=f"Row {row_obj.row_number} {col}",
+                )
+            )
+        for col in output_columns:
+            vals.append(
+                sanitise_excel_value(
+                    (row_obj.expected_output_fields or {}).get(col, ""),
+                    truncation_counter=truncation_counter,
+                    cell_label=f"Row {row_obj.row_number} {col}",
+                )
+            )
+        for cell_data in item["cells"]:
+            vals.append(
+                sanitise_excel_value(
+                    cell_data.get("raw_response", ""),
+                    truncation_counter=truncation_counter,
+                    cell_label=f"Row {row_obj.row_number} {cell_data.get('label', '')}",
+                )
+            )
+            vals.append(sanitise_excel_value(cell_data.get("score_summary", "")))
+        ws_rows.append(vals)
+    ws_rows.freeze_panes = "A2"
+
+    # Sheet 3: Export Info
+    ws_info = wb.create_sheet(title="Export Info")
+    ws_info.append(["Field", "Value"])
+    for col_idx in (1, 2):
+        cell = ws_info.cell(row=1, column=col_idx)
+        cell.font = header_font
+        cell.fill = header_fill
+    info_pairs = [
+        ("Experiment", experiment.name),
+        ("Experiment ID", str(experiment.id)),
+        ("Project", experiment.test_case_version.test_case.name),
+        ("Dataset Version", f"v{experiment.test_case_version.version_number}"),
+        ("Row Selection", experiment.row_selection_spec or "all"),
+        ("Only Labelled Rows", "Yes" if experiment.only_labelled_rows else "No"),
+        ("Child Runs", len(summary_rows)),
+        ("Exported at (UTC)", timezone.now().strftime("%Y-%m-%d %H:%M:%S UTC")),
+        ("Exported by", exported_by or "unknown"),
+    ]
+    if truncation_counter["count"]:
+        info_pairs.append(("Truncated cells", truncation_counter["count"]))
+    for k, v in info_pairs:
+        ws_info.append([sanitise_excel_value(k), sanitise_excel_value(v)])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

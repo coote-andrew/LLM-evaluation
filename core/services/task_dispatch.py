@@ -38,3 +38,23 @@ def dispatch_task(task, *args, **kwargs) -> None:
             kwargs=kwargs,
             daemon=True,
         ).start()
+
+
+def dispatch_task_chain(task_calls: list[tuple]) -> None:
+    """Run a list of ``(task, args_tuple)`` sequentially (Celery chain or single thread)."""
+    if not task_calls:
+        return
+    if len(task_calls) == 1:
+        task, args = task_calls[0]
+        dispatch_task(task, *args)
+        return
+    if broker_reachable():
+        from celery import chain
+
+        chain(*(task.si(*args) for task, args in task_calls)).apply_async()
+    else:
+        def _runner():
+            for task, args in task_calls:
+                task(*args)
+
+        threading.Thread(target=_runner, daemon=True).start()

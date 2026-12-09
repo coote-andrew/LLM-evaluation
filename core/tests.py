@@ -5998,5 +5998,243 @@ class DatasetEditingAndLabellingTests(DjangoTestCase):
         self.assertContains(resp2, "no labelled rows yet")
 
 
+class ExperimentBatchAndComparisonTests(DjangoTestCase):
+    """Tests for multi-pair Experiments, chained dispatch, auto-eval, comparison, and export."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username="batch_owner", password="testpass123")
+        self.outsider = User.objects.create_user(username="batch_outsider", password="testpass123")
+        self.tc = TestCase.objects.create(
+            name="Batch TC", visibility=Visibility.PRIVATE, created_by=self.owner
+        )
+        self.other_tc = TestCase.objects.create(name="Other TC", created_by=self.owner)
+        self.version = TestCaseVersion.objects.create(
+            test_case=self.tc,
+            version_number=1,
+            original_filename="batch.csv",
+            column_names=["input_text", "output_label"],
+            input_columns=["input_text"],
+            output_columns=["output_label"],
+            row_count=3,
+            uploaded_by=self.owner,
+        )
+        self.rows = [
+            TestCaseRow.objects.create(
+                version=self.version,
+                row_number=i,
+                input_fields={"input_text": f"note {i}"},
+                expected_output_fields={"output_label": "yes"},
+            )
+            for i in range(1, 4)
+        ]
+        self.p1 = PromptTemplate.objects.create(
+            test_case=self.tc, name="Prompt 1", template_text="P1: {input_text}",
+            response_format=ResponseFormat.FREE_TEXT, created_by=self.owner,
+        )
+        self.p2 = PromptTemplate.objects.create(
+            test_case=self.tc, name="Prompt 2", template_text="P2: {input_text}",
+            response_format=ResponseFormat.FREE_TEXT, created_by=self.owner,
+        )
+        self.p3 = PromptTemplate.objects.create(
+            test_case=self.tc, name="Prompt 3", template_text="P3: {input_text}",
+            response_format=ResponseFormat.FREE_TEXT, created_by=self.owner,
+        )
+        self.p_other = PromptTemplate.objects.create(
+            test_case=self.other_tc, name="Other Prompt", template_text="{input_text}",
+            response_format=ResponseFormat.FREE_TEXT, created_by=self.owner,
+        )
+        self.m1 = ModelConfig.objects.create(
+            name="Model 1", provider=Provider.LOCAL, model_name="m1",
+            max_concurrency=1, rate_limit_rpm=6000, created_by=self.owner,
+        )
+        self.m2 = ModelConfig.objects.create(
+            name="Model 2", provider=Provider.LOCAL, model_name="m2",
+            max_concurrency=1, rate_limit_rpm=6000, created_by=self.owner,
+        )
+        self.m3 = ModelConfig.objects.create(
+            name="Model 3", provider=Provider.LOCAL, model_name="m3",
+            max_concurrency=1, rate_limit_rpm=6000, created_by=self.owner,
+        )
+        self.kw_cfg = EvaluationConfig.objects.create(
+            test_case=self.tc,
+            name="Has Yes",
+            eval_type=EvalType.KEYWORD_MATCH,
+            scoring_criteria={"checks": [{"name": "says_yes", "type": "contains_phrase", "phrase": "yes"}]},
+            created_by=self.owner,
+        )
+        self.human_cfg = EvaluationConfig.objects.create(
+            test_case=self.tc,
+            name="Human Eval",
+            eval_type=EvalType.HUMAN,
+            scoring_criteria={"review_fields": [{"name": "ok", "type": "boolean"}]},
+            created_by=self.owner,
+        )
+
+    @patch("core.views.experiments.dispatch_task_chain")
+    def test_create_asymmetric_experiment_chains_same_model_runs(self, mock_chain):
+        from core.models import Experiment
+
+        self.client.force_login(self.owner)
+        pairs = [
+            f"{self.p1.pk}:{self.m1.pk}",
+            f"{self.p2.pk}:{self.m1.pk}",
+            f"{self.p2.pk}:{self.m2.pk}",
+            f"{self.p3.pk}:{self.m3.pk}",
+        ]
+        resp = self.client.post(reverse("core:experiment_create"), {
+            "name": "Asymmetric Benchmark",
+            "test_case_version": str(self.version.pk),
+            "selection_mode": "first_n",
+            "row_limit": "2",
+            "pairs": pairs,
+        })
+        self.assertEqual(resp.status_code, 302)
+        exp = Experiment.objects.get()
+        self.assertEqual(exp.row_selection_spec, "1-2")
+        runs = list(exp.runs.order_by("experiment_order"))
+        self.assertEqual(len(runs), 4)
+        self.assertEqual([r.experiment_order for r in runs], [1, 2, 3, 4])
+        # 3 distinct models → 3 chains dispatched; M1 chain has 2 runs
+        self.assertEqual(mock_chain.call_count, 3)
+        chain_lengths = sorted(len(call.args[0]) for call in mock_chain.call_args_list)
+        self.assertEqual(chain_lengths, [1, 1, 2])
+
+    def test_create_experiment_validation_rejects_invalid_inputs(self):
+        self.client.force_login(self.owner)
+        url = reverse("core:experiment_create")
+
+        # Empty pairs
+        r1 = self.client.post(url, {"name": "E1", "test_case_version": str(self.version.pk)})
+        self.assertContains(r1, "Select at least one")
+
+        # Duplicate pair
+        r2 = self.client.post(url, {
+            "name": "E2",
+            "test_case_version": str(self.version.pk),
+            "pairs": [f"{self.p1.pk}:{self.m1.pk}", f"{self.p1.pk}:{self.m1.pk}"],
+        })
+        self.assertContains(r2, "Duplicate")
+
+        # Prompt from different project
+        r3 = self.client.post(url, {
+            "name": "E3",
+            "test_case_version": str(self.version.pk),
+            "pairs": [f"{self.p_other.pk}:{self.m1.pk}"],
+        })
+        self.assertContains(r3, "do not belong to this project")
+
+        # Human eval as auto_eval_config
+        r4 = self.client.post(url, {
+            "name": "E4",
+            "test_case_version": str(self.version.pk),
+            "pairs": [f"{self.p1.pk}:{self.m1.pk}"],
+            "auto_eval_config": str(self.human_cfg.pk),
+        })
+        self.assertContains(r4, "Human review evaluations cannot be auto-run")
+
+        # Non-PHI model on PHI project
+        self.tc.contains_phi = True
+        self.tc.save(update_fields=["contains_phi"])
+        r5 = self.client.post(url, {
+            "name": "E5",
+            "test_case_version": str(self.version.pk),
+            "pairs": [f"{self.p1.pk}:{self.m1.pk}"],
+        })
+        self.assertContains(r5, "cannot run on PHI project")
+
+    @patch("core.services.task_dispatch.dispatch_task")
+    @patch("core.views.experiments.dispatch_task_chain")
+    @patch("core.tasks.call_llm")
+    def test_auto_eval_dispatches_once_and_comparison_export_and_access(
+        self, mock_llm, mock_chain, mock_eval_dispatch
+    ):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from core.models import Experiment
+
+        def fake_llm(model, prompt, **kw):
+            # P1 says "yes" on all rows; P2 says "no" on row 2 (creating a disagreement)
+            if prompt.startswith("P2:") and "note 2" in prompt:
+                return {"text": "no", "parsed": None, "latency_ms": 20, "input_tokens": 5, "output_tokens": 2}
+            return {"text": "yes", "parsed": None, "latency_ms": 15, "input_tokens": 5, "output_tokens": 2}
+
+        mock_llm.side_effect = fake_llm
+        mock_chain.side_effect = lambda calls: [fn(*args) for fn, args in calls]
+        mock_eval_dispatch.side_effect = lambda fn, *args: fn(*args)
+
+        self.client.force_login(self.owner)
+        self.client.post(reverse("core:experiment_create"), {
+            "name": "Auto Eval Exp",
+            "test_case_version": str(self.version.pk),
+            "selection_mode": "all",
+            "pairs": [f"{self.p1.pk}:{self.m1.pk}", f"{self.p2.pk}:{self.m1.pk}"],
+            "auto_eval_config": str(self.kw_cfg.pk),
+        })
+        exp = Experiment.objects.get()
+        self.assertEqual(EvaluationRun.objects.filter(test_run__experiment=exp).count(), 2)
+
+        # Detail view renders leaderboard and heatmap
+        detail = self.client.get(reverse("core:experiment_detail", kwargs={"pk": exp.pk}))
+        self.assertEqual(detail.status_code, 200)
+        self.assertContains(detail, "100.0%")
+        self.assertContains(detail, "66.7%")
+
+        # Disagreements-only filter returns only Row 2
+        cmp_resp = self.client.get(
+            f"{reverse('core:experiment_compare', kwargs={'pk': exp.pk})}?disagreements_only=1"
+        )
+        self.assertEqual(cmp_resp.status_code, 200)
+        self.assertEqual(cmp_resp.context["total_matching_rows"], 1)
+        self.assertContains(cmp_resp, "Row #2")
+
+        # Excel export has Summary, Row Comparison, Export Info sheets
+        exp_resp = self.client.get(reverse("core:experiment_export", kwargs={"pk": exp.pk}))
+        self.assertEqual(exp_resp.status_code, 200)
+        wb = load_workbook(BytesIO(exp_resp.content))
+        self.assertEqual(wb.sheetnames, ["Summary", "Row Comparison", "Export Info"])
+
+        # Outsider gets 404 on all experiment endpoints
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.client.get(reverse("core:experiment_detail", kwargs={"pk": exp.pk})).status_code, 404)
+        self.assertEqual(self.client.get(reverse("core:experiment_compare", kwargs={"pk": exp.pk})).status_code, 404)
+        self.assertEqual(self.client.get(reverse("core:experiment_export", kwargs={"pk": exp.pk})).status_code, 404)
+
+    @patch("core.views.experiments.dispatch_task")
+    def test_evaluate_all_and_cancel_actions(self, mock_dispatch):
+        from core.models import Experiment
+
+        exp = Experiment.objects.create(
+            name="Actions Exp", test_case_version=self.version, created_by=self.owner
+        )
+        r_done = TestRun.objects.create(
+            test_case_version=self.version, prompt_template=self.p1, model_config=self.m1,
+            prompt_snapshot="p1", status=RunStatus.COMPLETED, experiment=exp, experiment_order=1,
+            created_by=self.owner,
+        )
+        r_running = TestRun.objects.create(
+            test_case_version=self.version, prompt_template=self.p2, model_config=self.m1,
+            prompt_snapshot="p2", status=RunStatus.RUNNING, experiment=exp, experiment_order=2,
+            created_by=self.owner,
+        )
+
+        self.client.force_login(self.owner)
+        # Evaluate-all only dispatches for completed run
+        self.client.post(
+            reverse("core:experiment_evaluate_all", kwargs={"pk": exp.pk}),
+            {"evaluation_config": str(self.kw_cfg.pk)},
+        )
+        self.assertEqual(mock_dispatch.call_count, 1)
+        self.assertTrue(EvaluationRun.objects.filter(test_run=r_done, evaluation_config=self.kw_cfg).exists())
+        self.assertFalse(EvaluationRun.objects.filter(test_run=r_running, evaluation_config=self.kw_cfg).exists())
+
+        # Cancel only cancels running/pending runs, leaves completed untouched
+        self.client.post(reverse("core:experiment_cancel", kwargs={"pk": exp.pk}))
+        r_done.refresh_from_db()
+        r_running.refresh_from_db()
+        self.assertEqual(r_done.status, RunStatus.COMPLETED)
+        self.assertEqual(r_running.status, RunStatus.CANCELLED)
+
+
+
 
 

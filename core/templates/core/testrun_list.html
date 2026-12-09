@@ -94,7 +94,11 @@
     {% else %}
     <span style="color:var(--muted); font-size:12px;">Grouped by project · latest dataset preferred</span>
     {% endif %}
-    <span style="margin-left:auto;"><a href="{% url 'core:testrun_create' %}" class="btn">New Run</a></span>
+    <span style="margin-left:auto; display:flex; gap:0.5rem;">
+        <a href="{% url 'core:experiment_list' %}" class="btn btn-secondary">Experiments</a>
+        <a href="{% url 'core:experiment_create' %}" class="btn btn-secondary">+ New Experiment</a>
+        <a href="{% url 'core:testrun_create' %}" class="btn">New Run</a>
+    </span>
 </div>
 
 <form class="runs-filters" method="get" action="{% url 'core:testrun_list' %}">
