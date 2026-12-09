@@ -68,6 +68,15 @@ class TestCaseUploadForm(forms.Form):
             "Only used when group by columns are set."
         ),
     )
+    id_column = forms.CharField(
+        required=False,
+        label="Row display ID column (optional)",
+        help_text=(
+            "Name of an input_ or output_ column (e.g. input_csn or input_case_id) "
+            "shown beside the row number in runs, evaluations, and human review. "
+            "You don't need to use this column in your prompt template."
+        ),
+    )
 
     def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -121,6 +130,15 @@ class PromptTemplateForm(forms.ModelForm):
     class Meta:
         model = PromptTemplate
         fields = ["name", "template_text", "response_format"]
+        widgets = {
+            "template_text": forms.Textarea(
+                attrs={
+                    "rows": 18,
+                    "class": "prompt-editor-textarea",
+                    "placeholder": "Write your prompt here. Click any {input_*} placeholder above to insert it.",
+                }
+            ),
+        }
 
 
 class ModelConfigForm(forms.ModelForm):

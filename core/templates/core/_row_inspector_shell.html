@@ -1,0 +1,254 @@
+<style>
+    .text-preview {
+        display: -webkit-box;
+        -webkit-line-clamp: 3;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        word-break: break-word;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+        font-size: 0.78rem;
+        line-height: 1.4;
+        color: var(--text);
+        max-height: 4.3em;
+    }
+    .text-preview-mono {
+        font-family: 'Consolas', 'Cascadia Code', monospace;
+        font-size: 0.75rem;
+        background: rgba(13, 17, 23, 0.65);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 0.35rem 0.5rem;
+    }
+    .row-id-badge {
+        display: inline-block;
+        margin-top: 0.2rem;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-family: 'Consolas', 'Cascadia Code', monospace;
+        font-size: 0.7rem;
+        color: var(--accent);
+        background: rgba(124, 196, 255, 0.1);
+        border: 1px solid rgba(124, 196, 255, 0.22);
+        border-radius: 3px;
+        padding: 0.08rem 0.35rem;
+    }
+
+    .inspector-backdrop {
+        display: none;
+        position: fixed;
+        inset: 0;
+        background: rgba(4, 8, 14, 0.78);
+        z-index: 1100;
+        align-items: center;
+        justify-content: center;
+        padding: 1rem;
+    }
+    .inspector-backdrop.open { display: flex; }
+    .inspector-modal {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        width: min(1280px, 96vw);
+        height: min(88vh, 880px);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+    }
+    .inspector-hd {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.75rem 1rem;
+        border-bottom: 1px solid var(--border);
+        background: rgba(0, 0, 0, 0.22);
+        flex-shrink: 0;
+        flex-wrap: wrap;
+    }
+    .inspector-panes {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        flex: 1;
+        min-height: 0;
+    }
+    @media (max-width: 900px) {
+        .inspector-panes {
+            grid-template-columns: 1fr;
+            overflow-y: auto;
+        }
+    }
+    .inspector-pane {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        min-width: 0;
+    }
+    .inspector-pane:first-child {
+        border-right: 1px solid var(--border);
+    }
+    @media (max-width: 900px) {
+        .inspector-pane:first-child {
+            border-right: none;
+            border-bottom: 1px solid var(--border);
+        }
+    }
+    .inspector-pane-hd {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.55rem 0.9rem;
+        border-bottom: 1px solid var(--border);
+        background: rgba(0, 0, 0, 0.14);
+        flex-shrink: 0;
+    }
+    .inspector-pane-bd {
+        padding: 0.9rem 1rem 1.25rem;
+        overflow-y: auto;
+        flex: 1;
+        min-height: 0;
+    }
+    .inspector-tabs {
+        display: flex;
+        gap: 0.35rem;
+    }
+    .inspector-tab {
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 4px;
+        color: var(--muted);
+        padding: 0.2rem 0.55rem;
+        font-size: 0.78rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .inspector-tab.active {
+        background: rgba(124, 196, 255, 0.14);
+        border-color: rgba(124, 196, 255, 0.35);
+        color: var(--accent);
+    }
+    .inspector-section-label {
+        font-size: 0.7rem;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+        font-weight: 600;
+        margin-bottom: 0.5rem;
+    }
+    .inspector-field {
+        margin-bottom: 0.85rem;
+    }
+    .inspector-field-hd {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        margin-bottom: 0.25rem;
+    }
+    .inspector-field-hd code {
+        font-size: 0.78rem;
+        color: var(--accent);
+    }
+    .inspector-copy-btn {
+        background: transparent;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        color: var(--muted);
+        font-size: 0.72rem;
+        padding: 0.12rem 0.45rem;
+        cursor: pointer;
+    }
+    .inspector-copy-btn:hover {
+        color: var(--accent);
+        border-color: var(--accent);
+    }
+    .inspector-text-box {
+        background: #0d1117;
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 0.65rem 0.8rem;
+        white-space: pre-wrap;
+        word-break: break-word;
+        overflow-wrap: anywhere;
+        font-size: 0.82rem;
+        line-height: 1.5;
+        color: var(--text);
+    }
+    .inspector-mono {
+        font-family: 'Consolas', 'Cascadia Code', monospace;
+        font-size: 0.78rem;
+    }
+</style>
+
+<div class="inspector-backdrop" id="row-inspector-backdrop" role="dialog" aria-modal="true" aria-label="Row comparison inspector"
+     onclick="if (event.target === this) closeRowInspector()">
+    <div class="inspector-modal" id="row-inspector-body">
+        <div class="inspector-hd">
+            <h3 style="margin: 0;">Loading row…</h3>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="closeRowInspector()">✕ Close</button>
+        </div>
+    </div>
+</div>
+
+<script>
+(function () {
+    var backdrop = document.getElementById('row-inspector-backdrop');
+    var body = document.getElementById('row-inspector-body');
+
+    window.openRowInspector = function () {
+        if (!backdrop) return;
+        backdrop.classList.add('open');
+        document.body.style.overflow = 'hidden';
+    };
+
+    window.closeRowInspector = function () {
+        if (!backdrop) return;
+        backdrop.classList.remove('open');
+        document.body.style.overflow = '';
+    };
+
+    window.switchInspectorLeftTab = function (btn, tab) {
+        var pane = btn && btn.closest('.inspector-pane');
+        if (!pane) return;
+        pane.querySelectorAll('.inspector-tab').forEach(function (t) {
+            t.classList.toggle('active', t.dataset.tab === tab);
+        });
+        pane.querySelectorAll('[data-left-panel]').forEach(function (p) {
+            p.style.display = p.dataset.leftPanel === tab ? '' : 'none';
+        });
+    };
+
+    window.toggleInspectorRaw = function (btn) {
+        var formatted = document.getElementById('inspector-formatted-response');
+        var raw = document.getElementById('inspector-raw-response-src');
+        if (!formatted || !raw) return;
+        var showingRaw = raw.style.display !== 'none';
+        raw.style.display = showingRaw ? 'none' : '';
+        formatted.style.display = showingRaw ? '' : 'none';
+        if (btn) btn.textContent = showingRaw ? 'Raw' : 'Formatted';
+    };
+
+    document.body.addEventListener('htmx:afterSwap', function (evt) {
+        if (evt.detail && evt.detail.target === body) {
+            body.querySelectorAll('.fmt-response').forEach(formatResponse);
+            openRowInspector();
+        }
+    });
+
+    document.addEventListener('keydown', function (e) {
+        if (!backdrop || !backdrop.classList.contains('open')) return;
+        if (e.key === 'Escape') {
+            closeRowInspector();
+        } else if (e.key === 'ArrowLeft') {
+            var prev = document.getElementById('inspector-prev-btn');
+            if (prev && !prev.disabled) prev.click();
+        } else if (e.key === 'ArrowRight') {
+            var next = document.getElementById('inspector-next-btn');
+            if (next && !next.disabled) next.click();
+        }
+    });
+})();
+</script>

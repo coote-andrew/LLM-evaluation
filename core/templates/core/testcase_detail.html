@@ -127,6 +127,7 @@
                     <th>Rows</th>
                     <th>Input Columns</th>
                     <th>Output Columns</th>
+                    <th>Display ID</th>
                     <th>Attachments</th>
                     <th>Uploaded</th>
                 </tr>
@@ -139,6 +140,24 @@
                     <td>{{ v.row_count }}</td>
                     <td>{{ v.input_columns|join:", " }}</td>
                     <td>{{ v.output_columns|join:", " }}</td>
+                    <td>
+                        {% if can_edit_project %}
+                        <form method="post" action="{% url 'core:testcaseversion_id_column' pk=v.pk %}" style="display:flex; gap:0.35rem; align-items:center;">
+                            {% csrf_token %}
+                            <select name="id_column" onchange="this.form.submit()" aria-label="Display ID column for v{{ v.version_number }}" style="max-width:170px; padding:0.2rem 0.4rem; font-size:11px;">
+                                <option value="">— Row # only —</option>
+                                {% for col in v.input_columns %}
+                                <option value="{{ col }}" {% if v.id_column == col %}selected{% endif %}>{{ col }}</option>
+                                {% endfor %}
+                                {% for col in v.output_columns %}
+                                <option value="{{ col }}" {% if v.id_column == col %}selected{% endif %}>{{ col }}</option>
+                                {% endfor %}
+                            </select>
+                        </form>
+                        {% else %}
+                        {% if v.id_column %}<code class="tag">{{ v.id_column }}</code>{% else %}<span style="color:var(--muted);">—</span>{% endif %}
+                        {% endif %}
+                    </td>
                     <td>
                         {% if v.attachments.all %}
                         {{ v.attachments.all|length }} file{{ v.attachments.all|length|pluralize }}

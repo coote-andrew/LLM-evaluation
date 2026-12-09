@@ -23,7 +23,12 @@
 </style>
 
 <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 1rem; margin-bottom: 0.5rem;">
-    <h1 style="margin: 0;">Human Review — Row {{ row_number }} / {{ total }}</h1>
+    <h1 style="margin: 0; display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+        Human Review — Row {{ row_number }} / {{ total }}
+        {% if current_display_id %}
+        <span class="tag" style="font-size: 0.82rem; padding: 0.15rem 0.5rem;" title="{{ id_column }}">{{ id_column }}: {{ current_display_id }}</span>
+        {% endif %}
+    </h1>
     <span style="color: var(--muted); font-size: 0.85rem;">
         {{ reviewed_count }}/{{ total }} reviewed
         {% if is_reviewed %}<span class="reviewed-badge">✓ this row saved</span>{% endif %}

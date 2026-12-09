@@ -812,12 +812,87 @@ class EvaluationRunDetailView(LoginRequiredMixin, DetailView):
         )
         paginator = Paginator(results_qs, page_size)
         page_obj = paginator.get_page(self.request.GET.get("page", 1))
+        id_column = version.id_column
+        page_results = list(page_obj.object_list)
+        for er in page_results:
+            er.display_id = er.test_run_result.test_case_row.get_display_id(id_column)
 
         ctx["page_obj"] = page_obj
-        ctx["page_results"] = page_obj.object_list
+        ctx["page_results"] = page_results
+        ctx["id_column"] = id_column
         ctx["is_paginated"] = paginator.num_pages > 1
         ctx["page_size"] = page_size
         return ctx
+
+
+class EvaluationResultInspectView(LoginRequiredMixin, View):
+    """HTMX partial: side-by-side modal for an evaluation result row."""
+
+    def get(self, request, eval_pk, eval_result_pk):
+        eval_run = get_object_or_404(
+            visible_evaluation_runs(request.user).select_related(
+                "evaluation_config",
+                "test_run__test_case_version__test_case",
+                "test_run__prompt_template",
+                "test_run__model_config",
+            ),
+            pk=eval_pk,
+        )
+        eval_result = get_object_or_404(
+            EvaluationResult.objects.select_related("test_run_result__test_case_row"),
+            pk=eval_result_pk,
+            evaluation_run=eval_run,
+        )
+        result = eval_result.test_run_result
+        row = result.test_case_row
+        id_column = eval_run.test_run.test_case_version.id_column
+        display_id = row.get_display_id(id_column)
+
+        prev_er = (
+            EvaluationResult.objects.filter(
+                evaluation_run=eval_run,
+                test_run_result__test_case_row__row_number__lt=row.row_number,
+            )
+            .order_by("-test_run_result__test_case_row__row_number")
+            .values_list("pk", flat=True)
+            .first()
+        )
+        next_er = (
+            EvaluationResult.objects.filter(
+                evaluation_run=eval_run,
+                test_run_result__test_case_row__row_number__gt=row.row_number,
+            )
+            .order_by("test_run_result__test_case_row__row_number")
+            .values_list("pk", flat=True)
+            .first()
+        )
+
+        return render(request, "core/_row_inspector_modal.html", {
+            "mode": "evaluation",
+            "eval_run": eval_run,
+            "eval_result": eval_result,
+            "test_run": eval_run.test_run,
+            "result": result,
+            "row": row,
+            "id_column": id_column,
+            "display_id": display_id,
+            "prev_url": (
+                reverse(
+                    "core:evaluationrun_result_inspect",
+                    kwargs={"eval_pk": eval_run.pk, "eval_result_pk": prev_er},
+                )
+                if prev_er
+                else None
+            ),
+            "next_url": (
+                reverse(
+                    "core:evaluationrun_result_inspect",
+                    kwargs={"eval_pk": eval_run.pk, "eval_result_pk": next_er},
+                )
+                if next_er
+                else None
+            ),
+        })
 
 
 class EvaluationConfigDeleteView(LoginRequiredMixin, View):
@@ -957,9 +1032,14 @@ class HumanReviewView(LoginRequiredMixin, View):
             .values_list("test_run_result_id", flat=True)
         )
 
+        id_column = eval_run.test_run.test_case_version.id_column
+        current_display_id = current_result.test_case_row.get_display_id(id_column)
+
         return render(request, self.template_name, {
             "eval_run": eval_run,
             "current_result": current_result,
+            "id_column": id_column,
+            "current_display_id": current_display_id,
             "existing_notes": existing.notes if existing else "",
             "review_fields": review_fields,
             "row_number": idx + 1,
