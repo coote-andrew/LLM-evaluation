@@ -82,12 +82,16 @@
     <div class="meta-card">
         <div class="label">Progress</div>
         <div id="run-progress" class="value">{{ test_run.rows_completed }} / {{ test_run.rows_total }}</div>
+        <div style="color: var(--muted); font-size: 0.78rem;">{{ succeeded_row_count }} / {{ dataset_row_count }} dataset rows</div>
         <div id="run-failures" style="color: var(--error); font-size: 0.8rem;">{% if test_run.rows_failed %}{{ test_run.rows_failed }} error{{ test_run.rows_failed|pluralize }}{% endif %}</div>
     </div>
     {% if test_run.total_duration_seconds %}
     <div class="meta-card">
         <div class="label">Duration</div>
         <div class="value">{{ test_run.total_duration_seconds|floatformat:1 }}s</div>
+        {% if has_multiple_segments %}
+        <div style="color: var(--muted); font-size: 0.78rem;">{{ segments|length }} batches · active runtime</div>
+        {% endif %}
     </div>
     <div class="meta-card">
         <div class="label">Tokens</div>
@@ -144,6 +148,83 @@
     <span style="color: var(--muted); font-size: 0.82rem; margin-left: 0.5rem;">Available when the run finishes, fails, or is cancelled.</span>
     {% endif %}
     <a href="{% url 'core:testrun_create' %}?from_run={{ test_run.pk }}" class="btn btn-secondary" style="margin-bottom: 0.75rem; margin-left: 0.5rem;">↺ New run (same config)</a>
+    {% if can_expand %}
+    <button type="button" class="btn btn-secondary" style="margin-bottom: 0.75rem; margin-left: 0.5rem; border-color: var(--accent); color: var(--accent);"
+            onclick="const p = document.getElementById('expand-run-panel'); p.hidden = !p.hidden;">
+        + Expand run
+    </button>
+    <span style="color: var(--muted); font-size: 0.8rem; margin-left: 0.35rem;">
+        {{ succeeded_row_count }} of {{ dataset_row_count }} rows completed{% if remaining_row_count %} ({{ remaining_row_count }} remaining){% endif %}
+    </span>
+    <div id="expand-run-panel" hidden style="margin-top: 0.75rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.25rem; max-width: 560px;">
+        <div style="font-weight: 600; margin-bottom: 0.25rem;">Expand run in-place</div>
+        <p style="font-size: 0.8rem; color: var(--muted); margin: 0 0 0.75rem;">
+            Add more rows to this run using the exact same prompt template, model, and dataset version. Previously completed rows are automatically skipped.
+        </p>
+        <form method="post" action="{% url 'core:testrun_expand' pk=test_run.pk %}">
+            {% csrf_token %}
+            <div style="display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 0.85rem;">
+                {% if remaining_row_count > 0 %}
+                <label style="display: flex; align-items: center; gap: 0.45rem; font-size: 0.86rem; cursor: pointer;">
+                    <input type="radio" name="expand_mode" value="remaining" checked onchange="toggleExpandInputs()">
+                    Run all remaining rows ({{ remaining_row_count }} row{{ remaining_row_count|pluralize }})
+                </label>
+                <label style="display: flex; align-items: center; gap: 0.45rem; font-size: 0.86rem; cursor: pointer;">
+                    <input type="radio" name="expand_mode" value="next_n" onchange="toggleExpandInputs()">
+                    Next N remaining rows:
+                    <input type="number" name="next_n" id="expand-next-n" min="1" max="{{ remaining_row_count }}" value="{% if remaining_row_count >= 50 %}50{% else %}{{ remaining_row_count }}{% endif %}" style="width: 90px; padding: 0.25rem 0.45rem; font-size: 0.85rem;">
+                </label>
+                <label style="display: flex; align-items: flex-start; gap: 0.45rem; font-size: 0.86rem; cursor: pointer;">
+                    <input type="radio" name="expand_mode" value="custom" style="margin-top: 0.2rem;" onchange="toggleExpandInputs()">
+                    <div style="flex: 1;">
+                        <div>Specific rows / ranges <span style="color: var(--muted); font-size: 0.78rem;">(1–{{ dataset_row_count }})</span></div>
+                        <input type="text" name="row_selection" id="expand-row-selection" placeholder="e.g. 11-50, 75, 80-85" style="width: 100%; margin-top: 0.3rem; padding: 0.3rem 0.5rem; font-size: 0.85rem;">
+                    </div>
+                </label>
+                {% endif %}
+                {% if failed_row_count > 0 %}
+                <label style="display: flex; align-items: center; gap: 0.45rem; font-size: 0.86rem; cursor: pointer;">
+                    <input type="radio" name="expand_mode" value="retry_failed" {% if remaining_row_count == 0 %}checked{% endif %} onchange="toggleExpandInputs()">
+                    Retry previously failed rows ({{ failed_row_count }} error{{ failed_row_count|pluralize }})
+                </label>
+                {% endif %}
+            </div>
+            <button type="submit" class="btn btn-sm">Run additional rows</button>
+            <button type="button" class="btn btn-sm btn-secondary" style="margin-left: 0.4rem;" onclick="document.getElementById('expand-run-panel').hidden = true;">Cancel</button>
+        </form>
+    </div>
+    <script>
+    function toggleExpandInputs() {
+        var mode = (document.querySelector('input[name="expand_mode"]:checked') || {}).value;
+        var nextN = document.getElementById('expand-next-n');
+        var custom = document.getElementById('expand-row-selection');
+        if (nextN) nextN.disabled = mode !== 'next_n';
+        if (custom) custom.disabled = mode !== 'custom';
+    }
+    toggleExpandInputs();
+    </script>
+    {% endif %}
+
+    {% if has_multiple_segments %}
+    <details style="margin-top: 0.85rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.65rem 1rem;">
+        <summary style="font-size: 0.84rem; font-weight: 600; color: var(--fg);">
+            Execution History ({{ segments|length }} batches · Total active runtime: {{ test_run.total_duration_seconds|default:0|floatformat:1 }}s)
+        </summary>
+        <ul style="margin: 0.6rem 0 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.82rem;">
+            {% for seg in segments %}
+            <li>
+                <strong>Batch {{ seg.sequence_number }}</strong>
+                — {% if seg.selection_spec %}Rows <code>{{ seg.selection_spec }}</code>{% else %}{{ seg.get_selection_mode_display }}{% endif %}
+                ({{ seg.rows_completed }} row{{ seg.rows_completed|pluralize }}{% if seg.rows_failed %}, {{ seg.rows_failed }} failed{% endif %})
+                {% if seg.started_at %} · {{ seg.started_at|date:"d M H:i" }}{% endif %}
+                {% if seg.duration_seconds is not None %} · <code>{{ seg.duration_seconds|floatformat:1 }}s</code>{% endif %}
+                {% if seg.created_by %} · by {{ seg.created_by.username }}{% endif %}
+                <span class="badge badge-{{ seg.status }}" style="margin-left: 0.3rem; font-size: 0.7rem;">{{ seg.get_status_display }}</span>
+            </li>
+            {% endfor %}
+        </ul>
+    </details>
+    {% endif %}
 
     {% if eval_runs_with_accuracy %}
     <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; margin-top: 0.75rem; align-items: stretch;">
@@ -157,6 +238,11 @@
                         <span class="badge badge-{{ er.status }}">{{ er.get_status_display }}</span>
                         {% if er.is_gold_standard %}<span class="badge" style="background:#9e6a03; margin-left:0.3rem;">Gold</span>{% endif %}
                     </div>
+                    {% if er.is_partial_coverage %}
+                    <div style="font-size: 0.72rem; color: #e3b341; margin-top: 0.2rem;">
+                        Evaluated {{ er.evaluated_count }} of {{ run_results_count }} rows
+                    </div>
+                    {% endif %}
                 </div>
                 {% if accuracy %}
                 <div style="text-align: center; border-left: 1px solid var(--border); padding-left: 1rem;">

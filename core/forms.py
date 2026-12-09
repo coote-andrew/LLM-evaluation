@@ -345,6 +345,12 @@ class ModelConfigForm(forms.ModelForm):
 class TestRunCreateForm(forms.Form):
     """Create a new test run."""
 
+    SELECTION_MODE_CHOICES = [
+        ("all", "All rows"),
+        ("first_n", "First N rows"),
+        ("custom", "Specific rows & ranges"),
+    ]
+
     test_case_version = forms.ModelChoiceField(
         queryset=TestCaseVersion.objects.none(),
         label="Test case version",
@@ -357,11 +363,22 @@ class TestRunCreateForm(forms.Form):
         queryset=ModelConfig.objects.none(),
         label="Model",
     )
+    selection_mode = forms.ChoiceField(
+        choices=SELECTION_MODE_CHOICES,
+        initial="all",
+        required=False,
+        label="Rows to run",
+    )
     row_limit = forms.IntegerField(
         required=False,
         min_value=1,
-        label="Row limit (optional)",
-        help_text="Leave empty to process all rows",
+        label="Number of rows",
+        help_text="Run the first N rows of the dataset",
+    )
+    row_selection = forms.CharField(
+        required=False,
+        label="Specific rows & ranges",
+        help_text="Enter 1-indexed row numbers separated by commas, e.g. 1, 2, 3-7, 15, 20-25.",
     )
 
     def __init__(self, *args, user=None, **kwargs):
@@ -444,4 +461,82 @@ class TestRunCreateForm(forms.Form):
                     "model_config",
                     "This model cannot run the selected dataset: " + " ".join(errors),
                 )
+
+        mode = cleaned.get("selection_mode") or ""
+        row_limit = cleaned.get("row_limit")
+        row_selection = (cleaned.get("row_selection") or "").strip()
+
+        if not mode:
+            mode = "first_n" if row_limit else "all"
+        cleaned["selection_mode"] = mode
+
+        if version:
+            max_row = version.row_count
+            if mode == "all":
+                cleaned["row_limit"] = None
+                cleaned["resolved_ranges"] = []
+                cleaned["canonical_selection_spec"] = "all"
+                cleaned["selected_row_count"] = max_row
+            elif mode == "first_n":
+                if not row_limit:
+                    self.add_error("row_limit", "Enter the number of rows to run.")
+                else:
+                    effective = min(row_limit, max_row)
+                    cleaned["resolved_ranges"] = [[1, effective]] if effective > 0 else []
+                    cleaned["canonical_selection_spec"] = (
+                        f"1-{effective}" if effective > 1 else ("1" if effective == 1 else "")
+                    )
+                    cleaned["selected_row_count"] = effective
+            elif mode == "custom":
+                from core.services.row_selector import RowSelectionError, parse_row_spec
+
+                cleaned["row_limit"] = None
+                try:
+                    parsed = parse_row_spec(row_selection, max_row)
+                    cleaned["resolved_ranges"] = parsed.as_json_ranges()
+                    cleaned["canonical_selection_spec"] = parsed.canonical_spec
+                    cleaned["selected_row_count"] = parsed.row_count
+                except RowSelectionError as exc:
+                    self.add_error("row_selection", str(exc))
+
+        return cleaned
+
+
+class TestRunExpandForm(forms.Form):
+    """Expand an existing terminal TestRun by adding another execution segment."""
+
+    EXPAND_MODE_CHOICES = [
+        ("remaining", "All remaining rows"),
+        ("next_n", "Next N remaining rows"),
+        ("custom", "Specific rows / ranges"),
+        ("retry_failed", "Retry previously failed rows"),
+    ]
+
+    expand_mode = forms.ChoiceField(
+        choices=EXPAND_MODE_CHOICES,
+        initial="remaining",
+    )
+    next_n = forms.IntegerField(required=False, min_value=1)
+    row_selection = forms.CharField(required=False)
+    retry_failed = forms.BooleanField(required=False)
+
+    def __init__(self, *args, test_run=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.test_run = test_run
+
+    def clean(self):
+        cleaned = super().clean()
+        mode = cleaned.get("expand_mode")
+        if mode == "next_n":
+            if not cleaned.get("next_n"):
+                self.add_error("next_n", "Enter how many remaining rows to run.")
+        elif mode == "custom":
+            from core.services.row_selector import RowSelectionError, parse_row_spec
+
+            max_row = self.test_run.test_case_version.row_count if self.test_run else 0
+            try:
+                parsed = parse_row_spec(cleaned.get("row_selection") or "", max_row)
+                cleaned["parsed_selection"] = parsed
+            except RowSelectionError as exc:
+                self.add_error("row_selection", str(exc))
         return cleaned

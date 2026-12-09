@@ -32,6 +32,7 @@ from core.views.runs import (
     TestRunCreateView,
     TestRunDeleteView,
     TestRunDetailView,
+    TestRunExpandView,
     TestRunListView,
     TestRunPromptTemplateOptionsView,
     TestRunResultInspectView,
@@ -124,6 +125,7 @@ urlpatterns = [
     path("runs/<uuid:pk>/", TestRunDetailView.as_view(), name="testrun_detail"),
     path("runs/<uuid:pk>/delete/", TestRunDeleteView.as_view(), name="testrun_delete"),
     path("runs/<uuid:pk>/cancel/", CancelTestRunView.as_view(), name="testrun_cancel"),
+    path("runs/<uuid:pk>/expand/", TestRunExpandView.as_view(), name="testrun_expand"),
     path("runs/<uuid:pk>/status/", TestRunStatusView.as_view(), name="testrun_status"),
     path("runs/<uuid:pk>/results-partial/", TestRunResultsPartialView.as_view(), name="testrun_results_partial"),
     path(

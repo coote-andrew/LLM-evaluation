@@ -27,14 +27,17 @@ from core.models import (
     EvaluationRun,
     ResultStatus,
     RunStatus,
+    SegmentSelectionMode,
     TestCaseAttachment,
     TestCaseRow,
     TestRun,
     TestRunResult,
+    TestRunSegment,
 )
 from core.services.llm_client import call_llm
 from core.services.prompt_builder import build_prompt
 from core.services.rate_limiter import get_limiter
+from core.services.row_selector import build_ranges_q, format_ranges, merge_ranges
 from core.services.scorer import score_field_match, score_result
 
 
@@ -114,9 +117,10 @@ def _row_attachments(row, attachments_by_path):
 
 
 @shared_task(bind=True, max_retries=3)
-def execute_test_run(self, run_id: str) -> None:
+def execute_test_run(self, run_id: str, segment_id: str | None = None) -> None:
     """
-    Execute a test run: for each row, build prompt, call LLM, store result.
+    Execute a test run (or a specific expansion segment): for each row, build
+    prompt, call LLM, store result.
 
     Up to model_config.max_concurrency rows are processed in parallel, still
     respecting the model's rate_limit_rpm throttle.
@@ -128,19 +132,65 @@ def execute_test_run(self, run_id: str) -> None:
         "model_config",
     ).get(id=run_id)
 
+    segment = None
+    if segment_id:
+        segment = TestRunSegment.objects.filter(id=segment_id, test_run=run).first()
+        if segment is None or segment.status != RunStatus.PENDING:
+            return
+    else:
+        segment = (
+            run.segments.filter(status=RunStatus.PENDING)
+            .order_by("sequence_number")
+            .first()
+        )
+        if segment is None:
+            if run.status != RunStatus.PENDING:
+                return
+            next_seq = (
+                run.segments.order_by("-sequence_number")
+                .values_list("sequence_number", flat=True)
+                .first()
+                or 0
+            ) + 1
+            if run.row_limit:
+                effective = min(run.row_limit, run.test_case_version.row_count)
+                sel_mode = SegmentSelectionMode.FIRST_N
+                sel_ranges = [[1, effective]] if effective > 0 else []
+                sel_spec = f"1-{effective}" if effective > 1 else ("1" if effective == 1 else "")
+                req = effective
+            else:
+                sel_mode = SegmentSelectionMode.ALL
+                sel_ranges = []
+                sel_spec = "all"
+                req = run.test_case_version.row_count
+            segment = TestRunSegment.objects.create(
+                test_run=run,
+                sequence_number=next_seq,
+                selection_mode=sel_mode,
+                selection_spec=sel_spec,
+                row_ranges=sel_ranges,
+                rows_requested=req,
+                created_by=run.created_by,
+            )
+
     if run.status != RunStatus.PENDING:
         return
 
-    if run.created_by_id and (
-        not visible_projects(run.created_by).filter(
+    acting_user = segment.created_by or run.created_by
+    if acting_user and (
+        not visible_projects(acting_user).filter(
             pk=run.test_case_version.test_case_id
         ).exists()
-        or not visible_model_configs(run.created_by).filter(
+        or not visible_model_configs(acting_user).filter(
             pk=run.model_config_id
         ).exists()
     ):
+        err = "The submitting user no longer has access to this project or model."
+        segment.status = RunStatus.FAILED
+        segment.error_message = err
+        segment.save(update_fields=["status", "error_message"])
         run.status = RunStatus.FAILED
-        run.error_message = "The submitting user no longer has access to this project or model."
+        run.error_message = err
         run.save(update_fields=["status", "error_message"])
         return
 
@@ -148,20 +198,33 @@ def execute_test_run(self, run_id: str) -> None:
         run.test_case_version.test_case.contains_phi
         and not run.model_config.is_phi_approved
     ):
-        run.status = RunStatus.FAILED
-        run.error_message = (
+        err = (
             "This test case contains PHI. The selected model does not have "
             "all required PHI approval checkboxes completed."
         )
+        segment.status = RunStatus.FAILED
+        segment.error_message = err
+        segment.save(update_fields=["status", "error_message"])
+        run.status = RunStatus.FAILED
+        run.error_message = err
         run.save(update_fields=["status", "error_message"])
         return
 
+    now = timezone.now()
+    segment.status = RunStatus.RUNNING
+    segment.started_at = now
+    segment.save(update_fields=["status", "started_at"])
+
     run.status = RunStatus.RUNNING
-    run.started_at = timezone.now()
-    run.save(update_fields=["status", "started_at"])
+    if not run.started_at:
+        run.started_at = now
+    run.error_message = ""
+    run.save(update_fields=["status", "started_at", "error_message"])
 
     start_wall = time.monotonic()
     cancel_event = threading.Event()
+    cancelled = False
+    failed_exc = None
 
     try:
         version = run.test_case_version
@@ -177,29 +240,76 @@ def execute_test_run(self, run_id: str) -> None:
         max_concurrency = _effective_max_concurrency(model_config.max_concurrency)
 
         rows_qs = TestCaseRow.objects.filter(version=version).order_by("row_number")
-        if run.row_limit:
-            rows_qs = rows_qs[: run.row_limit]
-        if run.skip_rows_from_parent and run.parent_run_id:
-            completed_row_ids = set(
+        succeeded_row_ids = TestRunResult.objects.filter(
+            test_run=run, status=ResultStatus.SUCCESS
+        ).values("test_case_row_id")
+
+        mode = segment.selection_mode
+        if mode == SegmentSelectionMode.RETRY_FAILED:
+            failed_row_ids = (
+                TestRunResult.objects.filter(test_run=run)
+                .exclude(status=ResultStatus.SUCCESS)
+                .values("test_case_row_id")
+            )
+            rows_qs = rows_qs.filter(id__in=failed_row_ids)
+        elif mode == SegmentSelectionMode.CUSTOM:
+            if segment.row_ranges:
+                rows_qs = rows_qs.filter(build_ranges_q(segment.row_ranges))
+            rows_qs = rows_qs.exclude(id__in=succeeded_row_ids)
+        elif mode == SegmentSelectionMode.FIRST_N:
+            if segment.row_ranges:
+                rows_qs = rows_qs.filter(build_ranges_q(segment.row_ranges))
+            rows_qs = rows_qs.exclude(id__in=succeeded_row_ids)
+            if not segment.row_ranges and run.row_limit:
+                rows_qs = rows_qs[: run.row_limit]
+        elif mode == SegmentSelectionMode.NEXT_N:
+            rows_qs = rows_qs.exclude(id__in=succeeded_row_ids)
+            if segment.rows_requested:
+                rows_qs = rows_qs[: segment.rows_requested]
+        else:
+            rows_qs = rows_qs.exclude(id__in=succeeded_row_ids)
+
+        if segment.sequence_number == 1 and run.skip_rows_from_parent and run.parent_run_id:
+            parent_row_ids = set(
                 TestRunResult.objects.filter(test_run=run.parent_run).values_list(
                     "test_case_row_id", flat=True
                 )
             )
-            rows_qs = rows_qs.exclude(id__in=completed_row_ids)
+            rows_qs = rows_qs.exclude(id__in=parent_row_ids)
 
         rows = list(rows_qs)
         attachments_by_path = {
             attachment.relative_path: attachment
             for attachment in TestCaseAttachment.objects.filter(version=version)
         }
-        run.rows_total = len(rows)
+
+        if rows and mode in (
+            SegmentSelectionMode.REMAINING,
+            SegmentSelectionMode.NEXT_N,
+            SegmentSelectionMode.RETRY_FAILED,
+        ):
+            resolved = merge_ranges([(r.row_number, r.row_number) for r in rows])
+            segment.row_ranges = [[s, e] for s, e in resolved]
+            segment.selection_spec = format_ranges(resolved)
+
+        segment.rows_requested = len(rows)
+        segment.save(update_fields=["rows_requested", "row_ranges", "selection_spec"])
+
+        target_row_ids = [r.id for r in rows]
+        existing_other_results = (
+            TestRunResult.objects.filter(test_run=run)
+            .exclude(test_case_row_id__in=target_row_ids)
+            .count()
+        )
+        run.rows_total = existing_other_results + len(rows)
         run.save(update_fields=["rows_total"])
 
         limiter = get_limiter(str(model_config.id), model_config.rate_limit_rpm, max_concurrency)
 
-        total_input = 0
-        total_output = 0
-        cancelled = False
+        baseline_input = run.total_input_tokens or 0
+        baseline_output = run.total_output_tokens or 0
+        seg_input = 0
+        seg_output = 0
 
         # Submit at most max_concurrency at a time so cancel (checked on the
         # main thread) can stop further dispatch without ORM in workers.
@@ -255,29 +365,50 @@ def execute_test_run(self, run_id: str) -> None:
                         # successful row so researchers can see them in-place.
                         error_msg = " ".join(result["warnings"])
 
+                    in_toks = result.get("input_tokens", 0)
+                    out_toks = result.get("output_tokens", 0)
+
                     with transaction.atomic():
                         TestRunResult.objects.update_or_create(
                             test_run=run,
                             test_case_row=row,
                             defaults={
+                                "segment": segment,
                                 "prompt_sent": result.get("_prompt", ""),
                                 "raw_response": result.get("text", ""),
                                 "response_parsed": result.get("parsed"),
                                 "latency_ms": result.get("latency_ms"),
-                                "input_tokens": result.get("input_tokens", 0),
-                                "output_tokens": result.get("output_tokens", 0),
+                                "input_tokens": in_toks,
+                                "output_tokens": out_toks,
                                 "attachment_metadata": result.get("attachment_metadata", []),
                                 "status": status,
                                 "error_message": error_msg,
                             },
                         )
-                        run.rows_completed += 1
+                        segment.rows_completed += 1
                         if status == ResultStatus.ERROR:
-                            run.rows_failed += 1
-                        total_input += result.get("input_tokens", 0)
-                        total_output += result.get("output_tokens", 0)
-                        run.total_input_tokens = total_input
-                        run.total_output_tokens = total_output
+                            segment.rows_failed += 1
+                        seg_input += in_toks
+                        seg_output += out_toks
+                        segment.input_tokens = seg_input
+                        segment.output_tokens = seg_output
+                        segment.save(
+                            update_fields=[
+                                "rows_completed",
+                                "rows_failed",
+                                "input_tokens",
+                                "output_tokens",
+                            ]
+                        )
+
+                        run.rows_completed = TestRunResult.objects.filter(test_run=run).count()
+                        run.rows_failed = (
+                            TestRunResult.objects.filter(test_run=run)
+                            .exclude(status=ResultStatus.SUCCESS)
+                            .count()
+                        )
+                        run.total_input_tokens = baseline_input + seg_input
+                        run.total_output_tokens = baseline_output + seg_output
                         run.save(
                             update_fields=[
                                 "rows_completed",
@@ -292,21 +423,52 @@ def execute_test_run(self, run_id: str) -> None:
                         if not _submit_next(pool):
                             break
 
-
         if not cancelled:
+            segment.status = RunStatus.COMPLETED
             run.status = RunStatus.COMPLETED
             run.save(update_fields=["status"])
+        else:
+            segment.status = RunStatus.CANCELLED
 
     except Exception as exc:
+        failed_exc = exc
+        segment.status = RunStatus.FAILED
+        segment.error_message = str(exc)
         run.status = RunStatus.FAILED
         run.error_message = str(exc)
         run.save(update_fields=["status", "error_message"])
         raise
 
     finally:
-        run.completed_at = timezone.now()
-        run.total_duration_seconds = time.monotonic() - start_wall
-        run.save(update_fields=["completed_at", "total_duration_seconds"])
+        finished_at = timezone.now()
+        segment.completed_at = finished_at
+        segment.duration_seconds = time.monotonic() - start_wall
+        if failed_exc is None and segment.status == RunStatus.RUNNING:
+            segment.status = RunStatus.CANCELLED if cancelled else RunStatus.COMPLETED
+        segment.save(
+            update_fields=["status", "completed_at", "duration_seconds", "error_message"]
+        )
+
+        total_dur = sum(
+            (d or 0.0)
+            for d in run.segments.values_list("duration_seconds", flat=True)
+        )
+        run.completed_at = finished_at
+        run.total_duration_seconds = total_dur
+        run.rows_completed = TestRunResult.objects.filter(test_run=run).count()
+        run.rows_failed = (
+            TestRunResult.objects.filter(test_run=run)
+            .exclude(status=ResultStatus.SUCCESS)
+            .count()
+        )
+        run.save(
+            update_fields=[
+                "completed_at",
+                "total_duration_seconds",
+                "rows_completed",
+                "rows_failed",
+            ]
+        )
         close_old_connections()
         connections.close_all()
 

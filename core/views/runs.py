@@ -3,6 +3,7 @@
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.generic import DeleteView, DetailView, FormView, ListView, View
@@ -20,8 +21,19 @@ def _parse_page_size(request, default=RESULTS_PAGE_SIZE_DEFAULT):
     return min(max(size, 10), RESULTS_PAGE_SIZE_MAX)
 
 from core.access import editable_projects, visible_model_configs, visible_projects, visible_test_runs
-from core.forms import TestRunCreateForm
-from core.models import ModelConfig, PromptTemplate, RunStatus, TestCaseVersion, TestRun, TestRunResult
+from core.forms import TestRunCreateForm, TestRunExpandForm
+from core.models import (
+    ModelConfig,
+    PromptTemplate,
+    ResultStatus,
+    RunStatus,
+    SegmentSelectionMode,
+    TestCaseRow,
+    TestCaseVersion,
+    TestRun,
+    TestRunResult,
+    TestRunSegment,
+)
 from core.services.costing import format_aud
 from core.services.task_dispatch import dispatch_task
 from core.tasks import execute_test_run
@@ -287,23 +299,172 @@ class TestRunCreateView(LoginRequiredMixin, FormView):
         prompt_template = form.cleaned_data["prompt_template"]
         model_config = form.cleaned_data["model_config"]
         row_limit = form.cleaned_data.get("row_limit")
+        selection_mode = form.cleaned_data.get("selection_mode") or SegmentSelectionMode.ALL
+        resolved_ranges = form.cleaned_data.get("resolved_ranges") or []
+        canonical_spec = form.cleaned_data.get("canonical_selection_spec") or "all"
+        selected_count = form.cleaned_data.get("selected_row_count")
+        if selected_count is None:
+            selected_count = (
+                version.row_count if not row_limit else min(row_limit, version.row_count)
+            )
 
         if prompt_template.test_case_id != version.test_case_id:
             messages.error(self.request, "Prompt template must belong to the same test case.")
             return redirect("core:testrun_create")
 
-        run = TestRun.objects.create(
-            test_case_version=version,
-            prompt_template=prompt_template,
-            model_config=model_config,
-            row_limit=row_limit,
-            prompt_snapshot=prompt_template.template_text,
-            rows_total=version.row_count if not row_limit else min(row_limit, version.row_count),
-            created_by=self.request.user,
+        with transaction.atomic():
+            run = TestRun.objects.create(
+                test_case_version=version,
+                prompt_template=prompt_template,
+                model_config=model_config,
+                row_limit=row_limit,
+                row_selection_spec=canonical_spec,
+                prompt_snapshot=prompt_template.template_text,
+                rows_total=selected_count,
+                created_by=self.request.user,
+            )
+            segment = TestRunSegment.objects.create(
+                test_run=run,
+                sequence_number=1,
+                selection_mode=selection_mode,
+                selection_spec=canonical_spec,
+                row_ranges=resolved_ranges,
+                rows_requested=selected_count,
+                created_by=self.request.user,
+            )
+
+        dispatch_task(execute_test_run, str(run.id), str(segment.id))
+        messages.success(self.request, f"Run {str(run.id)[:8]} started.")
+        return redirect("core:testrun_detail", pk=run.pk)
+
+
+class TestRunExpandView(LoginRequiredMixin, View):
+    """Expand a terminal TestRun in-place by adding another execution segment."""
+
+    TERMINAL_STATUSES = (RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED)
+
+    def post(self, request, pk):
+        run = get_object_or_404(
+            TestRun.objects.filter(
+                test_case_version__test_case__in=editable_projects(request.user)
+            ).select_related("test_case_version__test_case", "model_config"),
+            pk=pk,
         )
 
-        dispatch_task(execute_test_run, str(run.id))
-        messages.success(self.request, f"Run {str(run.id)[:8]} started.")
+        if not visible_model_configs(request.user).filter(pk=run.model_config_id).exists():
+            messages.error(request, "You do not have access to this run's model configuration.")
+            return redirect("core:testrun_detail", pk=run.pk)
+
+        if run.test_case_version.test_case.contains_phi and not run.model_config.is_phi_approved:
+            messages.error(
+                request,
+                "This test case contains PHI. The selected model does not have all required PHI approvals.",
+            )
+            return redirect("core:testrun_detail", pk=run.pk)
+
+        form = TestRunExpandForm(request.POST, test_run=run)
+        if not form.is_valid():
+            for field_errors in form.errors.values():
+                for err in field_errors:
+                    messages.error(request, err)
+            return redirect("core:testrun_detail", pk=run.pk)
+
+        mode = form.cleaned_data["expand_mode"]
+        next_n = form.cleaned_data.get("next_n")
+        parsed = form.cleaned_data.get("parsed_selection")
+
+        segment = None
+        with transaction.atomic():
+            locked_run = TestRun.objects.select_for_update().get(pk=run.pk)
+            if locked_run.status not in self.TERMINAL_STATUSES or locked_run.segments.filter(
+                status__in=(RunStatus.PENDING, RunStatus.RUNNING)
+            ).exists():
+                messages.error(
+                    request,
+                    "This run is currently active and cannot be expanded until it finishes.",
+                )
+                return redirect("core:testrun_detail", pk=run.pk)
+
+            version = locked_run.test_case_version
+            succeeded_ids = TestRunResult.objects.filter(
+                test_run=locked_run, status=ResultStatus.SUCCESS
+            ).values("test_case_row_id")
+
+            if mode == SegmentSelectionMode.REMAINING:
+                eligible_count = (
+                    TestCaseRow.objects.filter(version=version)
+                    .exclude(id__in=succeeded_ids)
+                    .count()
+                )
+                sel_spec = "remaining"
+                sel_ranges = []
+                rows_req = eligible_count
+            elif mode == SegmentSelectionMode.NEXT_N:
+                remaining_count = (
+                    TestCaseRow.objects.filter(version=version)
+                    .exclude(id__in=succeeded_ids)
+                    .count()
+                )
+                eligible_count = min(next_n, remaining_count)
+                sel_spec = f"next {eligible_count}"
+                sel_ranges = []
+                rows_req = eligible_count
+            elif mode == SegmentSelectionMode.CUSTOM:
+                eligible_count = (
+                    TestCaseRow.objects.filter(version=version)
+                    .filter(parsed.build_row_filter_q())
+                    .exclude(id__in=succeeded_ids)
+                    .count()
+                )
+                sel_spec = parsed.canonical_spec
+                sel_ranges = parsed.as_json_ranges()
+                rows_req = eligible_count
+            elif mode == SegmentSelectionMode.RETRY_FAILED:
+                eligible_count = (
+                    TestRunResult.objects.filter(test_run=locked_run)
+                    .exclude(status=ResultStatus.SUCCESS)
+                    .count()
+                )
+                sel_spec = "retry failed"
+                sel_ranges = []
+                rows_req = eligible_count
+            else:
+                eligible_count = 0
+                sel_spec = ""
+                sel_ranges = []
+                rows_req = 0
+
+            if eligible_count == 0:
+                if mode == SegmentSelectionMode.RETRY_FAILED:
+                    messages.info(request, "There are no failed rows to retry in this run.")
+                else:
+                    messages.info(request, "All selected rows have already been completed in this run.")
+                return redirect("core:testrun_detail", pk=run.pk)
+
+            next_seq = (
+                locked_run.segments.order_by("-sequence_number")
+                .values_list("sequence_number", flat=True)
+                .first()
+                or 0
+            ) + 1
+            segment = TestRunSegment.objects.create(
+                test_run=locked_run,
+                sequence_number=next_seq,
+                selection_mode=mode,
+                selection_spec=sel_spec,
+                row_ranges=sel_ranges,
+                rows_requested=rows_req,
+                created_by=request.user,
+            )
+            locked_run.status = RunStatus.PENDING
+            locked_run.error_message = ""
+            locked_run.save(update_fields=["status", "error_message"])
+
+        dispatch_task(execute_test_run, str(run.id), str(segment.id))
+        messages.success(
+            request,
+            f"Expanding run {str(run.id)[:8]} with batch #{segment.sequence_number} ({segment.rows_requested} row{'s' if segment.rows_requested != 1 else ''}).",
+        )
         return redirect("core:testrun_detail", pk=run.pk)
 
 
@@ -341,15 +502,43 @@ class TestRunDetailView(LoginRequiredMixin, DetailView):
     def get_context_data(self, **kwargs):
         from core.views.evaluations import compute_accuracy
         ctx = super().get_context_data(**kwargs)
-        ctx["eval_runs_with_accuracy"] = [
-            (er, compute_accuracy(er))
-            for er in self.object.evaluation_runs.all()
-        ]
+        run = self.object
+        run_results_count = run.results.count()
+        eval_runs_with_accuracy = []
+        for er in run.evaluation_runs.all():
+            er.evaluated_count = er.results.count()
+            er.is_partial_coverage = (
+                run_results_count > 0 and er.evaluated_count < run_results_count
+            )
+            eval_runs_with_accuracy.append((er, compute_accuracy(er)))
+        ctx["eval_runs_with_accuracy"] = eval_runs_with_accuracy
+        ctx["run_results_count"] = run_results_count
+
+        segments = list(run.segments.select_related("created_by").order_by("sequence_number"))
+        ctx["segments"] = segments
+        ctx["has_multiple_segments"] = len(segments) > 1
+
+        dataset_row_count = run.test_case_version.row_count
+        succeeded_count = run.results.filter(status=ResultStatus.SUCCESS).count()
+        failed_count = run.results.exclude(status=ResultStatus.SUCCESS).count()
+        remaining_row_count = max(0, dataset_row_count - succeeded_count)
+        can_edit_project = editable_projects(self.request.user).filter(
+            pk=run.test_case_version.test_case_id
+        ).exists()
+        ctx["dataset_row_count"] = dataset_row_count
+        ctx["succeeded_row_count"] = succeeded_count
+        ctx["failed_row_count"] = failed_count
+        ctx["remaining_row_count"] = remaining_row_count
+        ctx["can_expand"] = (
+            can_edit_project
+            and run.status in (RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED)
+            and (remaining_row_count > 0 or failed_count > 0)
+        )
 
         page_size = _parse_page_size(self.request)
         results_qs = (
-            self.object.results
-            .select_related("test_case_row")
+            run.results
+            .select_related("test_case_row", "segment")
             .order_by("test_case_row__row_number")
         )
         paginator = Paginator(results_qs, page_size)
@@ -513,7 +702,7 @@ class TestRunResultsPartialView(LoginRequiredMixin, View):
         page_size = _parse_page_size(request)
         results_qs = (
             run.results
-            .select_related("test_case_row")
+            .select_related("test_case_row", "segment")
             .order_by("test_case_row__row_number")
         )
         paginator = Paginator(results_qs, page_size)
@@ -528,6 +717,7 @@ class TestRunResultsPartialView(LoginRequiredMixin, View):
             "page_obj": page_obj,
             "page_results": page_results,
             "id_column": id_column,
+            "has_multiple_segments": run.segments.count() > 1,
             "is_paginated": paginator.num_pages > 1,
             "page_size": page_size,
             "is_tail_page": (

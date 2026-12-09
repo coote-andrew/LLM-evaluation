@@ -6,7 +6,7 @@
 <style>
     .form-group { margin-bottom: 1.25rem; }
     .form-group label { display: block; font-weight: 600; margin-bottom: 0.35rem; font-size: 0.9rem; }
-    .form-group select, .form-group input[type=number] {
+    .form-group select, .form-group input[type=number], .form-group input[type=text] {
         width: 100%;
         max-width: 480px;
         padding: 0.45rem 0.65rem;
@@ -16,6 +16,18 @@
         color: var(--text);
         font-size: 0.9rem;
     }
+    .row-mode-group { display: flex; flex-direction: column; gap: 0.5rem; max-width: 480px; }
+    .row-mode-option {
+        display: flex; align-items: flex-start; gap: 0.55rem;
+        padding: 0.55rem 0.75rem; border: 1px solid var(--border); border-radius: 6px;
+        background: var(--surface); cursor: pointer;
+    }
+    .row-mode-option input[type=radio] { margin-top: 0.2rem; accent-color: var(--accent); width: auto; }
+    .row-mode-option .mode-title { font-weight: 600; font-size: 0.88rem; }
+    .row-mode-sub { margin-top: 0.45rem; }
+    .row-spec-feedback { font-size: 0.8rem; margin-top: 0.3rem; }
+    .row-spec-feedback.ok { color: var(--success); }
+    .row-spec-feedback.err { color: var(--error); }
     .help-text { font-size: 0.8rem; color: var(--muted); margin-top: 0.2rem; }
 
     .older-versions-row {
@@ -153,12 +165,47 @@
         {% if form.model_config.errors %}<p style="color:var(--error); font-size:0.85rem;">{{ form.model_config.errors }}</p>{% endif %}
     </div>
 
-    {# --- Row limit --- #}
+    {# --- Row selection --- #}
     <div class="form-group">
-        <label for="{{ form.row_limit.id_for_label }}">{{ form.row_limit.label }}</label>
-        {{ form.row_limit }}
-        <div class="help-text">{{ form.row_limit.help_text }}</div>
-        {% if form.row_limit.errors %}<p style="color:var(--error); font-size:0.85rem;">{{ form.row_limit.errors }}</p>{% endif %}
+        <label>Rows to run</label>
+        {% with cur_mode=form.selection_mode.value|default:"all" %}
+        <div class="row-mode-group">
+            <label class="row-mode-option">
+                <input type="radio" name="selection_mode" value="all" {% if cur_mode == "all" %}checked{% endif %}>
+                <div>
+                    <div class="mode-title">All rows <span id="all-rows-count-label" style="font-weight: 400; color: var(--muted);"></span></div>
+                </div>
+            </label>
+
+            <label class="row-mode-option">
+                <input type="radio" name="selection_mode" value="first_n" {% if cur_mode == "first_n" %}checked{% endif %}>
+                <div style="flex: 1;">
+                    <div class="mode-title">First N rows</div>
+                    <div class="row-mode-sub" id="first-n-wrap" style="{% if cur_mode != 'first_n' %}display:none;{% endif %}">
+                        <input type="number" name="row_limit" id="id_row_limit" min="1"
+                               placeholder="e.g. 10"
+                               value="{{ form.row_limit.value|default:'' }}">
+                        {% if form.row_limit.errors %}<p style="color:var(--error); font-size:0.82rem; margin:0.25rem 0 0;">{{ form.row_limit.errors|join:", " }}</p>{% endif %}
+                    </div>
+                </div>
+            </label>
+
+            <label class="row-mode-option">
+                <input type="radio" name="selection_mode" value="custom" {% if cur_mode == "custom" %}checked{% endif %}>
+                <div style="flex: 1;">
+                    <div class="mode-title">Specific rows &amp; ranges</div>
+                    <div class="row-mode-sub" id="custom-rows-wrap" style="{% if cur_mode != 'custom' %}display:none;{% endif %}">
+                        <input type="text" name="row_selection" id="id_row_selection"
+                               placeholder="e.g. 1, 2, 3-7, 15, 20-25"
+                               value="{{ form.row_selection.value|default:'' }}">
+                        <div class="help-text">Enter 1-indexed row numbers separated by commas. Use a hyphen for inclusive ranges (e.g. <code>11-50</code>). Duplicates are automatically merged.</div>
+                        <div id="row-spec-feedback" class="row-spec-feedback"></div>
+                        {% if form.row_selection.errors %}<p style="color:var(--error); font-size:0.82rem; margin:0.25rem 0 0;">{{ form.row_selection.errors|join:", " }}</p>{% endif %}
+                    </div>
+                </div>
+            </label>
+        </div>
+        {% endwith %}
     </div>
 
     <div id="cost-estimate" class="cost-estimate">
@@ -167,7 +214,7 @@
     </div>
 
     <p style="margin-top: 1rem;">
-        <button type="submit" class="btn">Start Run</button>
+        <button type="submit" id="start-run-btn" class="btn">Start Run</button>
         {% if source_run %}
         <a href="{% url 'core:testrun_detail' pk=source_run.pk %}" class="btn btn-secondary">Cancel</a>
         {% else %}
@@ -239,6 +286,13 @@
     var modelSelect = document.getElementById('id_model_config');
     var promptSelect = document.getElementById('id_prompt_template');
     var rowLimitInput = document.getElementById('id_row_limit');
+    var rowSpecInput = document.getElementById('id_row_selection');
+    var rowSpecFeedback = document.getElementById('row-spec-feedback');
+    var firstNWrap = document.getElementById('first-n-wrap');
+    var customRowsWrap = document.getElementById('custom-rows-wrap');
+    var allRowsCountLabel = document.getElementById('all-rows-count-label');
+    var startRunBtn = document.getElementById('start-run-btn');
+    var modeRadios = Array.prototype.slice.call(document.querySelectorAll('input[name="selection_mode"]'));
     var phiWarning = document.getElementById('phi-warning');
     var costBox = document.getElementById('cost-estimate');
     var costAmount = document.getElementById('cost-estimate-amount');
@@ -249,6 +303,82 @@
     }
 
     var modelStash = [];
+
+    function selectedMode() {
+        var checked = modeRadios.find(function (r) { return r.checked; });
+        return checked ? checked.value : 'all';
+    }
+
+    function selectedDatasetRowCount() {
+        var opt = versionSelect && versionSelect.options[versionSelect.selectedIndex];
+        return opt ? (parseInt(opt.getAttribute('data-row-count') || '0', 10) || 0) : 0;
+    }
+
+    function parseRowSpecClient(spec, maxRow) {
+        var cleaned = (spec || '').trim();
+        if (!cleaned) return { error: 'Enter at least one row number or range, e.g. 1, 2, 3-7.' };
+        var rawRanges = [];
+        var tokens = cleaned.split(',');
+        for (var i = 0; i < tokens.length; i++) {
+            var token = tokens[i].trim();
+            if (!token) return { error: 'Invalid entry: empty item between commas.' };
+            if (/^\d+$/.test(token)) {
+                var num = parseInt(token, 10);
+                if (num < 1) return { error: 'Row numbers start at 1 (got ' + num + ').' };
+                if (maxRow > 0 && num > maxRow) return { error: 'Row ' + num + ' exceeds dataset size (' + maxRow + ' rows).' };
+                rawRanges.push([num, num]);
+            } else {
+                var m = token.match(/^(\d+)\s*-\s*(\d+)$/);
+                if (!m) return { error: 'Invalid entry "' + token + '". Use single numbers or ranges like 3-7.' };
+                var start = parseInt(m[1], 10);
+                var end = parseInt(m[2], 10);
+                if (start < 1 || end < 1) return { error: 'Row numbers start at 1.' };
+                if (start > end) return { error: 'Invalid range "' + token + '": start must be \u2264 end.' };
+                if (maxRow > 0 && end > maxRow) return { error: 'Row ' + end + ' exceeds dataset size (' + maxRow + ' rows).' };
+                rawRanges.push([start, end]);
+            }
+        }
+        rawRanges.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+        var merged = [rawRanges[0]];
+        for (var j = 1; j < rawRanges.length; j++) {
+            var prev = merged[merged.length - 1];
+            if (rawRanges[j][0] <= prev[1] + 1) {
+                prev[1] = Math.max(prev[1], rawRanges[j][1]);
+            } else {
+                merged.push(rawRanges[j]);
+            }
+        }
+        var count = merged.reduce(function (acc, r) { return acc + (r[1] - r[0] + 1); }, 0);
+        return { count: count, ranges: merged };
+    }
+
+    function syncRowModeUI() {
+        var mode = selectedMode();
+        var maxRow = selectedDatasetRowCount();
+        if (allRowsCountLabel) {
+            allRowsCountLabel.textContent = maxRow > 0 ? '(' + maxRow + ' rows)' : '';
+        }
+        if (firstNWrap) firstNWrap.style.display = mode === 'first_n' ? '' : 'none';
+        if (customRowsWrap) customRowsWrap.style.display = mode === 'custom' ? '' : 'none';
+
+        var valid = true;
+        if (mode === 'custom' && rowSpecFeedback) {
+            var res = parseRowSpecClient(rowSpecInput ? rowSpecInput.value : '', maxRow);
+            if (res.error) {
+                rowSpecFeedback.textContent = '\u2717 ' + res.error;
+                rowSpecFeedback.className = 'row-spec-feedback err';
+                valid = false;
+            } else {
+                rowSpecFeedback.textContent = '\u2713 ' + res.count + ' row' + (res.count === 1 ? '' : 's') + ' selected' + (maxRow > 0 ? ' (within ' + maxRow + ' total rows)' : '');
+                rowSpecFeedback.className = 'row-spec-feedback ok';
+            }
+        } else if (rowSpecFeedback) {
+            rowSpecFeedback.textContent = '';
+            rowSpecFeedback.className = 'row-spec-feedback';
+        }
+        if (startRunBtn) startRunBtn.disabled = !valid;
+        updateCostEstimate();
+    }
 
     function selectedVersionIsPhi() {
         var opt = versionSelect && versionSelect.options[versionSelect.selectedIndex];
@@ -264,7 +394,7 @@
         modelStash = [];
 
         if (!requirePhi) {
-            updateCostEstimate();
+            syncRowModeUI();
             return;
         }
 
@@ -276,7 +406,7 @@
                 opt.parentNode.removeChild(opt);
             }
         });
-        updateCostEstimate();
+        syncRowModeUI();
     }
 
     function updateCostEstimate() {
@@ -293,9 +423,16 @@
             costBox.classList.remove('visible');
             return;
         }
-        var rows = parseInt(versionOpt.getAttribute('data-row-count') || '0', 10) || 0;
-        var limit = rowLimitInput && rowLimitInput.value ? parseInt(rowLimitInput.value, 10) : NaN;
-        if (!isNaN(limit) && limit > 0) rows = Math.min(rows, limit);
+        var maxRow = selectedDatasetRowCount();
+        var mode = selectedMode();
+        var rows = maxRow;
+        if (mode === 'first_n') {
+            var limit = rowLimitInput && rowLimitInput.value ? parseInt(rowLimitInput.value, 10) : NaN;
+            if (!isNaN(limit) && limit > 0) rows = Math.min(maxRow, limit);
+        } else if (mode === 'custom') {
+            var parsed = parseRowSpecClient(rowSpecInput ? rowSpecInput.value : '', maxRow);
+            rows = parsed.count || 0;
+        }
         var promptId = promptSelect && promptSelect.value;
         var promptOpt = promptSelect && promptSelect.options[promptSelect.selectedIndex];
         var promptChars = 200;
@@ -320,6 +457,8 @@
     if (modelSelect) modelSelect.addEventListener('change', updateCostEstimate);
     if (promptSelect) promptSelect.addEventListener('change', updateCostEstimate);
     if (rowLimitInput) rowLimitInput.addEventListener('input', updateCostEstimate);
+    if (rowSpecInput) rowSpecInput.addEventListener('input', syncRowModeUI);
+    modeRadios.forEach(function (r) { r.addEventListener('change', syncRowModeUI); });
 
     filterModelsForPhi();
 })();

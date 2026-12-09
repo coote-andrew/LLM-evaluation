@@ -5448,3 +5448,248 @@ class DiagnosticMetricsRedesignTests(DjangoTestCase):
         self.assertIn("Sensitivity", guide.title)
 
 
+class RowSelectorAndRunExpansionTests(DjangoTestCase):
+    """Tests for row selection parsing, custom-row runs, and in-place run expansion."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username="exp_owner", password="testpass123")
+        self.viewer = User.objects.create_user(username="exp_viewer", password="testpass123")
+        self.tc = TestCase.objects.create(
+            name="Expansion TC", created_by=self.owner, visibility=Visibility.SHARED
+        )
+        ProjectShare.objects.create(
+            project=self.tc, user=self.viewer, role=ShareRole.VIEWER
+        )
+        self.version = TestCaseVersion.objects.create(
+            test_case=self.tc,
+            version_number=1,
+            original_filename="cases.csv",
+            column_names=["input_text", "output_label"],
+            input_columns=["input_text"],
+            output_columns=["output_label"],
+            row_count=15,
+            uploaded_by=self.owner,
+        )
+        self.rows = [
+            TestCaseRow.objects.create(
+                version=self.version,
+                row_number=i,
+                input_fields={"input_text": f"case {i}"},
+                expected_output_fields={"output_label": "yes"},
+            )
+            for i in range(1, 16)
+        ]
+        self.mc = ModelConfig.objects.create(
+            name="ExpModel",
+            provider=Provider.LOCAL,
+            model_name="llama",
+            max_concurrency=1,
+            rate_limit_rpm=6000,
+            created_by=self.owner,
+        )
+        self.pt = PromptTemplate.objects.create(
+            test_case=self.tc,
+            name="ExpPrompt",
+            template_text="Classify: {input_text}",
+            response_format=ResponseFormat.FREE_TEXT,
+            created_by=self.owner,
+        )
+
+    def test_parse_row_spec_valid_and_merges(self):
+        from core.services.row_selector import parse_row_spec
+
+        s1 = parse_row_spec("5", 20)
+        self.assertEqual(s1.ranges, [(5, 5)])
+        self.assertEqual(s1.row_count, 1)
+        self.assertEqual(s1.canonical_spec, "5")
+
+        s2 = parse_row_spec("1, 2, 3-7, 8, 9", 20)
+        self.assertEqual(s2.ranges, [(1, 9)])
+        self.assertEqual(s2.row_count, 9)
+        self.assertEqual(s2.canonical_spec, "1-9")
+
+        s3 = parse_row_spec("10-15, 12-20, 3", 25)
+        self.assertEqual(s3.ranges, [(3, 3), (10, 20)])
+        self.assertEqual(s3.row_count, 12)
+        self.assertEqual(s3.canonical_spec, "3, 10-20")
+
+    def test_parse_row_spec_invalid_inputs(self):
+        from core.services.row_selector import RowSelectionError, parse_row_spec
+
+        for bad in ["", "   ", "0", "-1", "7-3", "abc", "1-", "1,,2", "16", "1-16"]:
+            with self.assertRaises(RowSelectionError, msg=f"Should reject {bad!r}"):
+                parse_row_spec(bad, 15)
+
+    @patch("core.views.runs.dispatch_task")
+    @patch("core.tasks.call_llm")
+    def test_create_run_with_custom_rows_executes_only_selected(self, mock_llm, mock_dispatch):
+        from core.tasks import execute_test_run
+
+        mock_llm.side_effect = lambda model, prompt, **kw: {
+            "text": f"ok:{prompt}",
+            "parsed": None,
+            "latency_ms": 10,
+            "input_tokens": 5,
+            "output_tokens": 3,
+        }
+        mock_dispatch.side_effect = lambda fn, *args: fn(*args)
+
+        self.client.force_login(self.owner)
+        resp = self.client.post(reverse("core:testrun_create"), {
+            "test_case_version": str(self.version.pk),
+            "prompt_template": str(self.pt.pk),
+            "model_config": str(self.mc.pk),
+            "selection_mode": "custom",
+            "row_selection": "1, 3-5, 8",
+        })
+        self.assertEqual(resp.status_code, 302)
+        run = TestRun.objects.get()
+        self.assertEqual(run.status, RunStatus.COMPLETED)
+        self.assertEqual(run.row_selection_spec, "1, 3-5, 8")
+        self.assertEqual(run.segments.count(), 1)
+        seg = run.segments.first()
+        self.assertEqual(seg.sequence_number, 1)
+        self.assertEqual(seg.selection_mode, "custom")
+
+        executed_rows = sorted(
+            run.results.values_list("test_case_row__row_number", flat=True)
+        )
+        self.assertEqual(executed_rows, [1, 3, 4, 5, 8])
+        self.assertEqual(mock_llm.call_count, 5)
+
+    def test_create_run_rejects_invalid_row_selection_server_side(self):
+        self.client.force_login(self.owner)
+        resp = self.client.post(reverse("core:testrun_create"), {
+            "test_case_version": str(self.version.pk),
+            "prompt_template": str(self.pt.pk),
+            "model_config": str(self.mc.pk),
+            "selection_mode": "custom",
+            "row_selection": "10-5, 999",
+        })
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(TestRun.objects.count(), 0)
+        self.assertContains(resp, "start row must be less than or equal to end row")
+
+    @patch("core.views.runs.dispatch_task")
+    @patch("core.tasks.call_llm")
+    def test_expand_run_next_n_and_custom_skips_completed_and_sums_duration(self, mock_llm, mock_dispatch):
+        mock_llm.side_effect = lambda model, prompt, **kw: {
+            "text": "ok",
+            "parsed": None,
+            "latency_ms": 10,
+            "input_tokens": 10,
+            "output_tokens": 5,
+        }
+        mock_dispatch.side_effect = lambda fn, *args: fn(*args)
+
+        self.client.force_login(self.owner)
+        # Initial run: first 10 rows
+        self.client.post(reverse("core:testrun_create"), {
+            "test_case_version": str(self.version.pk),
+            "prompt_template": str(self.pt.pk),
+            "model_config": str(self.mc.pk),
+            "selection_mode": "first_n",
+            "row_limit": "10",
+        })
+        run = TestRun.objects.get()
+        self.assertEqual(run.results.count(), 10)
+        self.assertEqual(mock_llm.call_count, 10)
+
+        # Create an evaluation on the initial 10 rows
+        eval_cfg = EvaluationConfig.objects.create(
+            test_case=self.tc,
+            name="KW",
+            eval_type=EvalType.KEYWORD_MATCH,
+            scoring_criteria={"checks": [{"name": "ok", "type": "contains_phrase", "phrase": "ok"}]},
+            created_by=self.owner,
+        )
+        eval_run = EvaluationRun.objects.create(
+            evaluation_config=eval_cfg,
+            test_run=run,
+            status=EvalRunStatus.COMPLETED,
+            created_by=self.owner,
+        )
+        for trr in run.results.all():
+            EvaluationResult.objects.create(
+                evaluation_run=eval_run,
+                test_run_result=trr,
+                assessor_type=AssessorType.AI,
+                assessor_id="kw",
+                assessment={"ok": True},
+            )
+
+        # Expand with custom="8-12" → rows 8-10 already succeeded, only 11-12 run
+        mock_llm.reset_mock()
+        resp = self.client.post(
+            reverse("core:testrun_expand", kwargs={"pk": run.pk}),
+            {"expand_mode": "custom", "row_selection": "8-12"},
+        )
+        self.assertEqual(resp.status_code, 302)
+        run.refresh_from_db()
+        self.assertEqual(mock_llm.call_count, 2)
+        self.assertEqual(run.results.count(), 12)
+        self.assertEqual(run.segments.count(), 2)
+
+        # Expand with next_n=3 → runs rows 13-15
+        mock_llm.reset_mock()
+        resp = self.client.post(
+            reverse("core:testrun_expand", kwargs={"pk": run.pk}),
+            {"expand_mode": "next_n", "next_n": "3"},
+        )
+        self.assertEqual(resp.status_code, 302)
+        run.refresh_from_db()
+        self.assertEqual(mock_llm.call_count, 3)
+        self.assertEqual(run.results.count(), 15)
+        self.assertEqual(run.segments.count(), 3)
+
+        # Total duration is summative across all segments
+        seg_sum = sum(s.duration_seconds for s in run.segments.all())
+        self.assertAlmostEqual(run.total_duration_seconds, seg_sum, places=5)
+
+        # Detail view shows Execution History and partial evaluation coverage (10 of 15)
+        detail = self.client.get(reverse("core:testrun_detail", kwargs={"pk": run.pk}))
+        self.assertEqual(detail.status_code, 200)
+        self.assertContains(detail, "Execution History (3 batches")
+        self.assertContains(detail, "Evaluated 10 of 15 rows")
+
+    def test_expand_rejects_running_run_and_viewer_and_phi_violation(self):
+        run = TestRun.objects.create(
+            test_case_version=self.version,
+            prompt_template=self.pt,
+            model_config=self.mc,
+            prompt_snapshot=self.pt.template_text,
+            status=RunStatus.RUNNING,
+            rows_total=15,
+            created_by=self.owner,
+        )
+        # Viewer cannot expand
+        self.client.force_login(self.viewer)
+        resp_v = self.client.post(
+            reverse("core:testrun_expand", kwargs={"pk": run.pk}),
+            {"expand_mode": "remaining"},
+        )
+        self.assertEqual(resp_v.status_code, 404)
+
+        # Owner cannot expand while RUNNING
+        self.client.force_login(self.owner)
+        resp_r = self.client.post(
+            reverse("core:testrun_expand", kwargs={"pk": run.pk}),
+            {"expand_mode": "remaining"},
+        )
+        self.assertEqual(resp_r.status_code, 302)
+        self.assertEqual(run.segments.count(), 0)
+
+        # PHI check blocks expansion when project becomes PHI and model is not PHI-approved
+        run.status = RunStatus.COMPLETED
+        run.save(update_fields=["status"])
+        self.tc.contains_phi = True
+        self.tc.save(update_fields=["contains_phi"])
+        resp_phi = self.client.post(
+            reverse("core:testrun_expand", kwargs={"pk": run.pk}),
+            {"expand_mode": "remaining"},
+        )
+        self.assertEqual(resp_phi.status_code, 302)
+        self.assertEqual(run.segments.count(), 0)
+
+
+

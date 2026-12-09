@@ -27,6 +27,11 @@
                 {% if r.display_id %}
                 <span class="row-id-badge" title="{{ id_column }}: {{ r.display_id }}">{{ r.display_id }}</span>
                 {% endif %}
+                {% if has_multiple_segments and r.segment %}
+                <div style="font-size: 0.7rem; color: var(--muted); margin-top: 0.15rem;" title="Executed {{ r.created_at|date:'d M Y H:i' }}">
+                    Batch {{ r.segment.sequence_number }}
+                </div>
+                {% endif %}
             </td>
             <td><span class="badge badge-{{ r.status }}">{{ r.get_status_display }}</span></td>
             <td style="font-size: 0.78rem; color: var(--muted);">

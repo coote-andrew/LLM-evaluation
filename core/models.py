@@ -659,6 +659,11 @@ class TestRun(models.Model):
         blank=True,
         help_text="If set, only process first N rows",
     )
+    row_selection_spec = models.TextField(
+        blank=True,
+        default="",
+        help_text="Human-readable summary of selected rows (e.g. 'all', '1-10', '1,2,3-7,8,9').",
+    )
     skip_rows_from_parent = models.BooleanField(
         default=False,
         help_text="If true, skip rows already processed in parent run",
@@ -694,6 +699,70 @@ class TestRun(models.Model):
 
     def __str__(self):
         return f"Run {str(self.id)[:8]} - {self.prompt_template.name} @ {self.model_config.name}"
+
+
+class SegmentSelectionMode(models.TextChoices):
+    ALL = 'all', 'All rows'
+    FIRST_N = 'first_n', 'First N rows'
+    NEXT_N = 'next_n', 'Next N remaining rows'
+    CUSTOM = 'custom', 'Specific rows / ranges'
+    REMAINING = 'remaining', 'All remaining rows'
+    RETRY_FAILED = 'retry_failed', 'Retry failed rows'
+
+
+class TestRunSegment(models.Model):
+    """One execution batch within a TestRun (initial run or later expansion)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    test_run = models.ForeignKey(
+        TestRun,
+        on_delete=models.CASCADE,
+        related_name='segments',
+    )
+    sequence_number = models.PositiveIntegerField()
+    selection_mode = models.CharField(
+        max_length=20,
+        choices=SegmentSelectionMode.choices,
+        default=SegmentSelectionMode.ALL,
+    )
+    selection_spec = models.TextField(
+        blank=True,
+        default="",
+        help_text="Canonical row specification requested for this batch.",
+    )
+    row_ranges = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Resolved list of [start, end] inclusive row_number ranges for this batch.",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=RunStatus.choices,
+        default=RunStatus.PENDING,
+    )
+    rows_requested = models.PositiveIntegerField(default=0)
+    rows_completed = models.PositiveIntegerField(default=0)
+    rows_failed = models.PositiveIntegerField(default=0)
+    input_tokens = models.PositiveIntegerField(default=0)
+    output_tokens = models.PositiveIntegerField(default=0)
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    duration_seconds = models.FloatField(null=True, blank=True)
+    error_message = models.TextField(blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='created_run_segments',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['test_run', 'sequence_number']
+        unique_together = [['test_run', 'sequence_number']]
+
+    def __str__(self):
+        return f"Run {str(self.test_run_id)[:8]} batch #{self.sequence_number} ({self.selection_mode})"
 
 
 class EvalType(models.TextChoices):
@@ -875,6 +944,13 @@ class TestRunResult(models.Model):
     test_run = models.ForeignKey(
         TestRun,
         on_delete=models.CASCADE,
+        related_name='results',
+    )
+    segment = models.ForeignKey(
+        TestRunSegment,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name='results',
     )
     test_case_row = models.ForeignKey(
