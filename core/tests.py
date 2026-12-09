@@ -5224,7 +5224,11 @@ class DiagnosticMetricsRedesignTests(DjangoTestCase):
         self.assertIs(classify_binary_value(True), True)
         self.assertIs(classify_binary_value(False), False)
         self.assertIs(classify_binary_value("YES"), True)
+        self.assertIs(classify_binary_value("Y"), True)
+        self.assertIs(classify_binary_value("y"), True)
         self.assertIs(classify_binary_value("no"), False)
+        self.assertIs(classify_binary_value("N"), False)
+        self.assertIs(classify_binary_value("n"), False)
         self.assertIs(classify_binary_value(1), True)
         self.assertIs(classify_binary_value(0.0), False)
         # Unrecognised strings are NEVER silently coerced to Positive

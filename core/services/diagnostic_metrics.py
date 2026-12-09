@@ -6,8 +6,8 @@ import math
 
 from core.models import EvalType, ResultStatus
 
-DEFAULT_POSITIVE_VALUES: tuple[str, ...] = ("true", "yes", "1", "positive", "present")
-DEFAULT_NEGATIVE_VALUES: tuple[str, ...] = ("false", "no", "0", "negative", "absent")
+DEFAULT_POSITIVE_VALUES: tuple[str, ...] = ("true", "yes", "y", "1", "positive", "present")
+DEFAULT_NEGATIVE_VALUES: tuple[str, ...] = ("false", "no", "n", "0", "negative", "absent")
 VALID_BLANK_POLICIES: tuple[str, ...] = ("exclude", "negative")
 
 ALLOWED_PREDICTION_SOURCES: dict[str, tuple[str, ...]] = {

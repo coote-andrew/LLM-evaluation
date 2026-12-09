@@ -35,8 +35,8 @@ Sensitivity / Specificity is **off by default**. Enable it only on fields or che
 
 By default, Cicada recognises:
 
-- **Positive:** `true`, `yes`, `1`, `positive`, `present`
-- **Negative:** `false`, `no`, `0`, `negative`, `absent`
+- **Positive:** `true`, `yes`, `y`, `1`, `positive`, `present`
+- **Negative:** `false`, `no`, `n`, `0`, `negative`, `absent`
 - **Blank cells:** Excluded (skipped) so missing labels never silently inflate or deflate metrics.
 
 Click **Edit values** in the evaluation config form to customise these lists for domain-specific terminology (for example, Positive: `malignant`, Negative: `benign`).

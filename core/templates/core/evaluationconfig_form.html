@@ -209,7 +209,7 @@
 </div>
 
 <div style="background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; max-width: 780px;">
-<form method="post" id="config-form">
+<form method="post" id="config-form" onsubmit="return prepareSubmit()">
     {% csrf_token %}
     <input type="hidden" name="scoring_criteria" id="criteria-json">
 
@@ -901,12 +901,20 @@ function escHtml(s) {
     return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
 
-const SS_DEFAULT_POS = ['true', 'yes', '1', 'positive', 'present'];
-const SS_DEFAULT_NEG = ['false', 'no', '0', 'negative', 'absent'];
+const SS_DEFAULT_POS = ['true', 'yes', 'y', '1', 'positive', 'present'];
+const SS_DEFAULT_NEG = ['false', 'no', 'n', '0', 'negative', 'absent'];
 const SS_HELP_URL = "{% url 'core:help_article' slug='sensitivity-and-specificity' %}";
 
 function parseCsvList(str) {
     return String(str || '').split(',').map(s => s.trim()).filter(Boolean);
+}
+
+function matchFmOutputColumn(fieldName) {
+    const name = String(fieldName || '').trim();
+    if (!name) return '';
+    if (OUTPUT_COLUMNS.includes(name)) return name;
+    if (OUTPUT_COLUMNS.includes('output_' + name)) return 'output_' + name;
+    return '';
 }
 
 function defaultPredictionSource(prefix) {
@@ -926,11 +934,15 @@ function buildSensSpecRow(id, prefix, data, opts) {
     const caseSensitive = !!cfg.case_sensitive;
 
     let selectedCol = (data && data.expected_output_column) || '';
-    if (!selectedCol && prefix === 'fm' && data && data.name && OUTPUT_COLUMNS.includes(data.name)) {
-        selectedCol = data.name;
+    if (!selectedCol && prefix === 'fm' && data && data.name) {
+        selectedCol = matchFmOutputColumn(data.name);
     }
 
-    const colOptions = OUTPUT_COLUMNS.map(c =>
+    const colList = OUTPUT_COLUMNS.slice();
+    if (selectedCol && !colList.includes(selectedCol)) {
+        colList.push(selectedCol);
+    }
+    const colOptions = colList.map(c =>
         `<option value="${escHtml(c)}" ${selectedCol === c ? 'selected' : ''}>${escHtml(c)}</option>`
     ).join('');
     const checked = isBinaryEligible && data && data.sens_spec ? 'checked' : '';
@@ -998,7 +1010,22 @@ function toggleSsCol(prefix, id) {
     const body = document.getElementById(`${prefix}-ss-body-${id}`);
     if (wrap) wrap.style.display = cb.checked ? 'flex' : 'none';
     if (body) body.classList.toggle('open', cb.checked);
-    if (cb.checked) updateSsPreview(prefix, id);
+    if (cb.checked) {
+        const container = document.getElementById(`${prefix}-ss-${id}`);
+        const colSel = container ? container.querySelector('.ss-col-sel') : null;
+        if (colSel && !colSel.value) {
+            let autoCol = '';
+            if (prefix === 'fm') {
+                const row = document.querySelector(`[data-fm-field-id="${id}"]`);
+                autoCol = matchFmOutputColumn(row?.querySelector('.fm-name')?.value);
+            }
+            if (!autoCol && OUTPUT_COLUMNS.length === 1) {
+                autoCol = OUTPUT_COLUMNS[0];
+            }
+            if (autoCol) colSel.value = autoCol;
+        }
+        updateSsPreview(prefix, id);
+    }
 }
 
 function toggleSsVocab(prefix, id) {
@@ -1064,15 +1091,19 @@ function extractSensSpecFromRow(row, prefix) {
     const ssRow = row.querySelector('.sens-spec-row');
     if (!ssRow || ssRow.style.display === 'none') return null;
     const ssEnabled = ssRow.querySelector('.ss-enabled');
+    if (!ssEnabled || !ssEnabled.checked) return null;
     const ssColSel = ssRow.querySelector('.ss-col-sel');
-    if (!ssEnabled || !ssEnabled.checked || !ssColSel || !ssColSel.value) return null;
+    let expectedCol = ssColSel ? ssColSel.value : '';
+    if (!expectedCol && prefix === 'fm') {
+        expectedCol = matchFmOutputColumn(row.querySelector('.fm-name')?.value);
+    }
     const posVals = parseCsvList(ssRow.querySelector('.ss-pos-vals')?.value);
     const negVals = parseCsvList(ssRow.querySelector('.ss-neg-vals')?.value);
     const blankPolicy = ssRow.querySelector('.ss-blank-policy')?.value || 'exclude';
     const caseSensitive = !!ssRow.querySelector('.ss-case-sensitive')?.checked;
     return {
         sens_spec: true,
-        expected_output_column: ssColSel.value,
+        expected_output_column: expectedCol,
         sens_spec_config: {
             prediction_source: defaultPredictionSource(prefix),
             positive_values: posVals.length ? posVals : SS_DEFAULT_POS.slice(),
@@ -1414,9 +1445,9 @@ function syncFmSensSpecColumn(id, inputEl) {
     if (!row) return;
     const colSel = row.querySelector('.ss-col-sel');
     if (!colSel) return;
-    const val = inputEl.value.trim();
-    if (!colSel.dataset.userPicked && OUTPUT_COLUMNS.includes(val)) {
-        colSel.value = val;
+    const matched = matchFmOutputColumn(inputEl.value);
+    if (!colSel.dataset.userPicked && matched) {
+        colSel.value = matched;
         updateSsPreview('fm', id);
     }
 }
