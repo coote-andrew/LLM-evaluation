@@ -32,6 +32,14 @@
                     Batch {{ r.segment.sequence_number }}
                 </div>
                 {% endif %}
+                {% if r.post_run_edits %}
+                <div style="margin-top: 0.2rem;">
+                    <span style="display:inline-block; font-size:0.68rem; padding:0.1rem 0.35rem; border-radius:4px; background:rgba(227,179,65,0.14); color:#e3b341; border:1px solid rgba(227,179,65,0.35);"
+                          title="{% for pe in r.post_run_edits %}{{ pe.column_name }} was '{{ pe.value_at_run }}' at run time; changed to '{{ pe.current_value }}' by {{ pe.edited_by }}{% if not forloop.last %}; {% endif %}{% endfor %}">
+                        ⚠ Edited after run
+                    </span>
+                </div>
+                {% endif %}
             </td>
             <td><span class="badge badge-{{ r.status }}">{{ r.get_status_display }}</span></td>
             <td style="font-size: 0.78rem; color: var(--muted);">
@@ -40,7 +48,10 @@
             </td>
 
             <td>
-                {% if r.test_case_row.input_fields %}
+                {% if r.historical_input_fields %}
+                <div class="text-preview">{% for k, v in r.historical_input_fields.items %}<strong>{{ k }}:</strong> {{ v }}{% if not forloop.last %}
+{% endif %}{% endfor %}</div>
+                {% elif r.test_case_row.input_fields %}
                 <div class="text-preview">{% for k, v in r.test_case_row.input_fields.items %}<strong>{{ k }}:</strong> {{ v }}{% if not forloop.last %}
 {% endif %}{% endfor %}</div>
                 {% else %}<span style="color: var(--muted);">-</span>{% endif %}

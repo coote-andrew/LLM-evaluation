@@ -193,6 +193,11 @@ class TestCaseRow(models.Model):
     input_fields = models.JSONField(default=dict)  # input_ column values
     expected_output_fields = models.JSONField(default=dict)  # output_ column values
     file_fields = models.JSONField(default=dict)  # file_ column paths in the bundle
+    has_expected_output = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="True when at least one output_* column has a non-empty value.",
+    )
 
     class Meta:
         ordering = ['version', 'row_number']
@@ -200,6 +205,21 @@ class TestCaseRow(models.Model):
 
     def __str__(self):
         return f"Row {self.row_number} of {self.version}"
+
+    def compute_has_expected_output(self) -> bool:
+        """Return True when at least one expected_output_fields value is non-empty."""
+        for val in (self.expected_output_fields or {}).values():
+            if val is not None and str(val).strip() != "":
+                return True
+        return False
+
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get("update_fields")
+        if update_fields is None or "expected_output_fields" in update_fields or "has_expected_output" in update_fields:
+            self.has_expected_output = self.compute_has_expected_output()
+            if update_fields is not None and "has_expected_output" not in update_fields:
+                kwargs["update_fields"] = list(update_fields) + ["has_expected_output"]
+        super().save(*args, **kwargs)
 
     def get_display_id(self, id_column: str | None = None) -> str:
         """Return the row's configured display ID value, or empty string if unset."""
@@ -217,6 +237,110 @@ class TestCaseRow(models.Model):
     @property
     def display_id(self) -> str:
         return self.get_display_id()
+
+
+class RowEditFieldGroup(models.TextChoices):
+    INPUT = 'input', 'Input field'
+    EXPECTED_OUTPUT = 'expected_output', 'Expected output / label'
+
+
+class RowEditSource(models.TextChoices):
+    MANUAL_EDIT = 'manual_edit', 'Manual cell edit'
+    IN_APP_LABEL = 'in_app_label', 'In-app labelling'
+
+
+class TestCaseRowEdit(models.Model):
+    """Immutable audit log entry for an in-place cell edit on a TestCaseRow."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    row = models.ForeignKey(
+        TestCaseRow,
+        on_delete=models.CASCADE,
+        related_name='edits',
+    )
+    field_group = models.CharField(
+        max_length=20,
+        choices=RowEditFieldGroup.choices,
+    )
+    column_name = models.CharField(max_length=255)
+    old_value = models.TextField(blank=True, default="")
+    new_value = models.TextField(blank=True, default="")
+    had_key_before = models.BooleanField(default=True)
+    source = models.CharField(
+        max_length=20,
+        choices=RowEditSource.choices,
+        default=RowEditSource.MANUAL_EDIT,
+    )
+    reason = models.CharField(max_length=500, blank=True, default="")
+    edited_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='row_edits',
+    )
+    edited_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-edited_at']
+        indexes = [
+            models.Index(fields=['row', 'edited_at']),
+        ]
+
+    def __str__(self):
+        return f"Edit {self.column_name} on {self.row} @ {self.edited_at:%Y-%m-%d %H:%M}"
+
+
+class LabelFieldType(models.TextChoices):
+    BOOLEAN = 'boolean', 'Boolean (Yes / No)'
+    SINGLE_SELECT = 'single_select', 'Predefined list (single choice)'
+    MULTI_SELECT = 'multi_select', 'Predefined list (multiple choice)'
+    FREEFORM_LIST = 'freeform_list', 'Free-form list (tags)'
+    TEXT = 'text', 'Free text'
+
+
+class DatasetLabelColumn(models.Model):
+    """Schema metadata for an in-app human label column on a TestCaseVersion."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    version = models.ForeignKey(
+        TestCaseVersion,
+        on_delete=models.CASCADE,
+        related_name='label_columns',
+    )
+    name = models.CharField(
+        max_length=255,
+        help_text="Stored as an output_* column name in version.output_columns.",
+    )
+    label = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Human-friendly question or prompt shown to labellers.",
+    )
+    field_type = models.CharField(
+        max_length=20,
+        choices=LabelFieldType.choices,
+        default=LabelFieldType.TEXT,
+    )
+    choices = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Allowed options for single_select / multi_select types.",
+    )
+    display_order = models.PositiveIntegerField(default=0)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='created_label_columns',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['version', 'display_order', 'created_at']
+        unique_together = [['version', 'name']]
+
+    def __str__(self):
+        return f"{self.name} ({self.get_field_type_display()}) on {self.version}"
 
 
 def project_attachment_upload_to(instance, filename):
@@ -663,6 +787,10 @@ class TestRun(models.Model):
         blank=True,
         default="",
         help_text="Human-readable summary of selected rows (e.g. 'all', '1-10', '1,2,3-7,8,9').",
+    )
+    only_labelled_rows = models.BooleanField(
+        default=False,
+        help_text="If true, only run rows that have at least one non-empty expected output label.",
     )
     skip_rows_from_parent = models.BooleanField(
         default=False,

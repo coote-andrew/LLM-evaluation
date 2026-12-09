@@ -258,6 +258,10 @@ def compute_sens_spec(eval_run) -> list[dict] | None:
     if not results:
         return None
 
+    from core.services.row_history import attach_historical_to_eval_results
+
+    attach_historical_to_eval_results(results, eval_run_timestamp=eval_run.created_at)
+
     eval_type = eval_run.evaluation_config.eval_type
     stats: dict[str, dict] = {}
     for item in flagged:
@@ -278,8 +282,9 @@ def compute_sens_spec(eval_run) -> list[dict] | None:
 
     for er in results:
         trr = er.test_run_result
-        row = trr.test_case_row
-        expected_fields = row.expected_output_fields or {}
+        expected_fields = getattr(er, "historical_expected_fields", None)
+        if expected_fields is None:
+            expected_fields = trr.test_case_row.expected_output_fields or {}
         assessment = er.assessment or {}
 
         for item in flagged:

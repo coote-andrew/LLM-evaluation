@@ -27,6 +27,16 @@ from core.views.model_configs import (
     ModelConfigShareView,
     ModelConfigUpdateView,
 )
+from core.views.dataset_editor import (
+    TestCaseRowEditView,
+    TestCaseRowHistoryView,
+    TestCaseVersionDataView,
+)
+from core.views.labelling import (
+    DatasetLabelColumnCreateView,
+    DatasetLabelColumnDeleteView,
+    DatasetLabellingView,
+)
 from core.views.runs import (
     CancelTestRunView,
     TestRunCreateView,
@@ -75,6 +85,36 @@ urlpatterns = [
         "test-cases/versions/<uuid:pk>/id-column/",
         TestCaseVersionIdColumnView.as_view(),
         name="testcaseversion_id_column",
+    ),
+    path(
+        "test-cases/versions/<uuid:pk>/data/",
+        TestCaseVersionDataView.as_view(),
+        name="testcaseversion_data",
+    ),
+    path(
+        "test-cases/versions/<uuid:version_pk>/rows/<uuid:row_pk>/edit/",
+        TestCaseRowEditView.as_view(),
+        name="testcaserow_edit",
+    ),
+    path(
+        "test-cases/versions/<uuid:version_pk>/rows/<uuid:row_pk>/history/",
+        TestCaseRowHistoryView.as_view(),
+        name="testcaserow_history",
+    ),
+    path(
+        "test-cases/versions/<uuid:pk>/label/",
+        DatasetLabellingView.as_view(),
+        name="testcaseversion_label",
+    ),
+    path(
+        "test-cases/versions/<uuid:pk>/label-columns/create/",
+        DatasetLabelColumnCreateView.as_view(),
+        name="dataset_label_column_create",
+    ),
+    path(
+        "test-cases/versions/<uuid:version_pk>/label-columns/<uuid:col_pk>/delete/",
+        DatasetLabelColumnDeleteView.as_view(),
+        name="dataset_label_column_delete",
     ),
     path("test-cases/<uuid:pk>/", TestCaseDetailView.as_view(), name="testcase_detail"),
     path("test-cases/<uuid:pk>/edit/", TestCaseUpdateView.as_view(), name="testcase_edit"),

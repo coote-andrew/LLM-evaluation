@@ -5692,4 +5692,311 @@ class RowSelectorAndRunExpansionTests(DjangoTestCase):
         self.assertEqual(run.segments.count(), 0)
 
 
+class DatasetEditingAndLabellingTests(DjangoTestCase):
+    """Tests for scalable dataset editing, historical replay, in-app labelling, and labelled-only runs."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username="lbl_owner", password="testpass123")
+        self.viewer = User.objects.create_user(username="lbl_viewer", password="testpass123")
+        self.outsider = User.objects.create_user(username="lbl_outsider", password="testpass123")
+        self.tc = TestCase.objects.create(
+            name="Labelling TC", created_by=self.owner, visibility=Visibility.SHARED
+        )
+        ProjectShare.objects.create(
+            project=self.tc, user=self.viewer, role=ShareRole.VIEWER
+        )
+        self.version = TestCaseVersion.objects.create(
+            test_case=self.tc,
+            version_number=1,
+            original_filename="notes.csv",
+            column_names=["input_note", "output_label"],
+            input_columns=["input_note"],
+            output_columns=["output_label"],
+            row_count=15,
+            uploaded_by=self.owner,
+        )
+        self.rows = []
+        for i in range(1, 16):
+            r = TestCaseRow.objects.create(
+                version=self.version,
+                row_number=i,
+                input_fields={"input_note": f"clinical note {i}"},
+                expected_output_fields={"output_label": "yes" if i <= 3 else ""},
+            )
+            self.rows.append(r)
+
+        self.mc = ModelConfig.objects.create(
+            name="LblModel",
+            provider=Provider.LOCAL,
+            model_name="llama",
+            max_concurrency=1,
+            rate_limit_rpm=6000,
+            created_by=self.owner,
+        )
+        self.pt = PromptTemplate.objects.create(
+            test_case=self.tc,
+            name="LblPrompt",
+            template_text="Assess: {input_note}",
+            response_format=ResponseFormat.FREE_TEXT,
+            created_by=self.owner,
+        )
+
+    def test_edit_row_creates_audit_log_and_updates_has_expected_output(self):
+        from core.models import TestCaseRowEdit
+
+        row4 = self.rows[3]  # initially unlabelled
+        self.assertFalse(row4.has_expected_output)
+
+        self.client.force_login(self.owner)
+        resp = self.client.post(
+            reverse("core:testcaserow_edit", kwargs={"version_pk": self.version.pk, "row_pk": row4.pk}),
+            {
+                "input__input_note": "corrected clinical note 4",
+                "output__output_label": "no",
+                "reason": "fixed typo",
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        row4.refresh_from_db()
+        self.assertEqual(row4.input_fields["input_note"], "corrected clinical note 4")
+        self.assertEqual(row4.expected_output_fields["output_label"], "no")
+        self.assertTrue(row4.has_expected_output)
+
+        edits = list(TestCaseRowEdit.objects.filter(row=row4).order_by("column_name"))
+        self.assertEqual(len(edits), 2)
+        self.assertEqual(edits[0].column_name, "input_note")
+        self.assertEqual(edits[0].old_value, "clinical note 4")
+        self.assertEqual(edits[0].new_value, "corrected clinical note 4")
+        self.assertEqual(edits[0].reason, "fixed typo")
+        self.assertEqual(edits[0].edited_by, self.owner)
+
+        # Clearing output_label flips has_expected_output back to False
+        self.client.post(
+            reverse("core:testcaserow_edit", kwargs={"version_pk": self.version.pk, "row_pk": row4.pk}),
+            {"output__output_label": ""},
+        )
+        row4.refresh_from_db()
+        self.assertFalse(row4.has_expected_output)
+
+    def test_historical_preservation_across_multiple_edits_and_runs(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from core.models import RowEditFieldGroup, TestCaseRowEdit
+        from core.services.row_history import attach_historical_to_test_run_results
+
+        row1 = self.rows[0]
+        t1 = timezone.now() - timedelta(minutes=30)
+        t2 = timezone.now() - timedelta(minutes=20)
+        t3 = timezone.now() - timedelta(minutes=10)
+        t4 = timezone.now() - timedelta(minutes=5)
+
+        run_a = TestRun.objects.create(
+            test_case_version=self.version, prompt_template=self.pt,
+            model_config=self.mc, prompt_snapshot=self.pt.template_text,
+            status=RunStatus.COMPLETED, rows_total=1, created_by=self.owner,
+        )
+        res_a = TestRunResult.objects.create(
+            test_run=run_a, test_case_row=row1, prompt_sent="p",
+            raw_response="yes", status=ResultStatus.SUCCESS,
+        )
+        TestRunResult.objects.filter(pk=res_a.pk).update(created_at=t1)
+        res_a.refresh_from_db()
+
+        # Sequential edits: v1 ("clinical note 1") -> v2 -> v3
+        e1 = TestCaseRowEdit.objects.create(
+            row=row1, field_group=RowEditFieldGroup.INPUT, column_name="input_note",
+            old_value="clinical note 1", new_value="edited v2", had_key_before=True,
+            edited_by=self.owner,
+        )
+        TestCaseRowEdit.objects.filter(pk=e1.pk).update(edited_at=t2)
+
+        e2 = TestCaseRowEdit.objects.create(
+            row=row1, field_group=RowEditFieldGroup.INPUT, column_name="input_note",
+            old_value="edited v2", new_value="edited v3", had_key_before=True,
+            edited_by=self.owner,
+        )
+        TestCaseRowEdit.objects.filter(pk=e2.pk).update(edited_at=t3)
+        row1.input_fields = {"input_note": "edited v3"}
+        row1.save(update_fields=["input_fields"])
+
+        run_b = TestRun.objects.create(
+            test_case_version=self.version, prompt_template=self.pt,
+            model_config=self.mc, prompt_snapshot=self.pt.template_text,
+            status=RunStatus.COMPLETED, rows_total=1, created_by=self.owner,
+        )
+        res_b = TestRunResult.objects.create(
+            test_run=run_b, test_case_row=row1, prompt_sent="p",
+            raw_response="yes", status=ResultStatus.SUCCESS,
+        )
+        TestRunResult.objects.filter(pk=res_b.pk).update(created_at=t4)
+        res_b.refresh_from_db()
+
+        # Run A (t1) reconstructs original v1 and flags post-run edit
+        cnt_a = attach_historical_to_test_run_results([res_a])
+        self.assertEqual(cnt_a, 1)
+        self.assertEqual(res_a.historical_input_fields["input_note"], "clinical note 1")
+        self.assertEqual(len(res_a.post_run_edits), 1)
+
+        # Run B (t4) sees v3 with NO post-run edit warning
+        cnt_b = attach_historical_to_test_run_results([res_b])
+        self.assertEqual(cnt_b, 0)
+        self.assertEqual(res_b.historical_input_fields["input_note"], "edited v3")
+        self.assertEqual(res_b.post_run_edits, [])
+
+        # Detail view for Run A renders historical text and warning badge
+        self.client.force_login(self.owner)
+        resp = self.client.get(reverse("core:testrun_detail", kwargs={"pk": run_a.pk}))
+        self.assertContains(resp, "clinical note 1")
+        self.assertContains(resp, "Edited after run")
+
+    def test_permissions_and_scalability_navigation(self):
+        data_url = reverse("core:testcaseversion_data", kwargs={"pk": self.version.pk})
+        edit_url = reverse(
+            "core:testcaserow_edit",
+            kwargs={"version_pk": self.version.pk, "row_pk": self.rows[0].pk},
+        )
+        col_url = reverse("core:dataset_label_column_create", kwargs={"pk": self.version.pk})
+
+        # Viewer can browse read-only, cannot edit or add label columns
+        self.client.force_login(self.viewer)
+        resp_v = self.client.get(f"{data_url}?row=12")
+        self.assertEqual(resp_v.status_code, 200)
+        self.assertContains(resp_v, "clinical note 12")
+        self.assertNotContains(resp_v, "clinical note 1\n")
+        self.assertEqual(self.client.post(edit_url, {"output__output_label": "no"}).status_code, 404)
+        self.assertEqual(self.client.post(col_url, {"name": "flag", "field_type": "boolean"}).status_code, 404)
+
+        # Outsider gets 404
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.client.get(data_url).status_code, 404)
+
+        # Labelled / unlabelled filters
+        self.client.force_login(self.owner)
+        resp_lbl = self.client.get(f"{data_url}?labelled=1")
+        self.assertEqual(len(resp_lbl.context["page_rows"]), 3)
+        resp_unlbl = self.client.get(f"{data_url}?labelled=0")
+        self.assertEqual(len(resp_unlbl.context["page_rows"]), 12)
+
+    def test_in_app_labelling_all_types_and_scorer_compatibility(self):
+        from core.models import DatasetLabelColumn
+        from core.services.scorer import score_field_match
+
+        self.client.force_login(self.owner)
+        col_url = reverse("core:dataset_label_column_create", kwargs={"pk": self.version.pk})
+
+        # Create all 5 typed columns (auto-prefixing output_)
+        self.client.post(col_url, {"name": "sepsis", "field_type": "boolean"})
+        self.client.post(col_url, {"name": "severity", "field_type": "single_select", "choices": "Mild, Moderate, Severe"})
+        self.client.post(col_url, {"name": "comorbidities", "field_type": "multi_select", "choices": "Diabetes, Hypertension, Asthma"})
+        self.client.post(col_url, {"name": "meds", "field_type": "freeform_list"})
+        self.client.post(col_url, {"name": "notes", "field_type": "text"})
+
+        self.version.refresh_from_db()
+        for expected_col in [
+            "output_sepsis",
+            "output_severity",
+            "output_comorbidities",
+            "output_meds",
+            "output_notes",
+        ]:
+            self.assertIn(expected_col, self.version.output_columns)
+        self.assertEqual(DatasetLabelColumn.objects.filter(version=self.version).count(), 5)
+
+        row5 = self.rows[4]
+        label_url = reverse("core:testcaseversion_label", kwargs={"pk": self.version.pk})
+
+        # Invalid option on single_select is rejected
+        self.client.post(label_url, {
+            "row_id": str(row5.pk),
+            "label__output_severity": "BogusLevel",
+            "action": "save_stay",
+        })
+        row5.refresh_from_db()
+        self.assertNotIn("output_severity", row5.expected_output_fields)
+
+        # Valid save with multi_select + freeform_list + skipped text field
+        self.client.post(label_url, {
+            "row_id": str(row5.pk),
+            "label__output_sepsis": "true",
+            "label__output_severity": "Severe",
+            "label__output_comorbidities": ["Diabetes", "Asthma"],
+            "label__output_meds": "Metformin; Lisinopril",
+            "label__output_notes": "",
+            "action": "save_stay",
+        })
+        row5.refresh_from_db()
+        self.assertTrue(row5.has_expected_output)
+        self.assertEqual(row5.expected_output_fields["output_sepsis"], "true")
+        self.assertEqual(row5.expected_output_fields["output_comorbidities"], "Diabetes; Asthma")
+        self.assertEqual(row5.expected_output_fields["output_meds"], "Metformin; Lisinopril")
+
+        # Verify semicolon-separated list scores 1.0 with score_field_match
+        trr = TestRunResult(
+            test_case_row=row5,
+            response_parsed={"output_comorbidities": ["Asthma", "Diabetes"]},
+            status=ResultStatus.SUCCESS,
+        )
+        assessment = score_field_match(
+            trr,
+            row5.expected_output_fields,
+            [{"name": "output_comorbidities", "match_type": "exact"}],
+        )
+        self.assertEqual(assessment["output_comorbidities"], 1.0)
+
+    @patch("core.views.runs.dispatch_task")
+    @patch("core.tasks.call_llm")
+    def test_only_labelled_rows_run_filters_and_rejects_empty(self, mock_llm, mock_dispatch):
+        mock_llm.side_effect = lambda model, prompt, **kw: {
+            "text": "ok",
+            "parsed": None,
+            "latency_ms": 5,
+            "input_tokens": 5,
+            "output_tokens": 2,
+        }
+        mock_dispatch.side_effect = lambda fn, *args: fn(*args)
+
+        self.client.force_login(self.owner)
+        # Only rows 1..3 have output_label="yes"
+        resp = self.client.post(reverse("core:testrun_create"), {
+            "test_case_version": str(self.version.pk),
+            "prompt_template": str(self.pt.pk),
+            "model_config": str(self.mc.pk),
+            "selection_mode": "all",
+            "only_labelled_rows": "on",
+        })
+        self.assertEqual(resp.status_code, 302)
+        run = TestRun.objects.get()
+        self.assertTrue(run.only_labelled_rows)
+        self.assertEqual(mock_llm.call_count, 3)
+        self.assertEqual(
+            sorted(run.results.values_list("test_case_row__row_number", flat=True)),
+            [1, 2, 3],
+        )
+
+        # Unlabelled version rejects only_labelled_rows=True cleanly
+        v2 = TestCaseVersion.objects.create(
+            test_case=self.tc,
+            version_number=2,
+            original_filename="unlabelled.csv",
+            column_names=["input_note"],
+            input_columns=["input_note"],
+            output_columns=[],
+            row_count=2,
+            uploaded_by=self.owner,
+        )
+        TestCaseRow.objects.create(version=v2, row_number=1, input_fields={"input_note": "a"})
+        TestCaseRow.objects.create(version=v2, row_number=2, input_fields={"input_note": "b"})
+
+        resp2 = self.client.post(reverse("core:testrun_create"), {
+            "test_case_version": str(v2.pk),
+            "prompt_template": str(self.pt.pk),
+            "model_config": str(self.mc.pk),
+            "selection_mode": "all",
+            "only_labelled_rows": "on",
+        })
+        self.assertEqual(resp2.status_code, 200)
+        self.assertContains(resp2, "no labelled rows yet")
+
+
+
 

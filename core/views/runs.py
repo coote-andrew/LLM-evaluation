@@ -4,6 +4,7 @@ from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.paginator import Paginator
 from django.db import transaction
+from django.db.models import Count, Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.generic import DeleteView, DetailView, FormView, ListView, View
@@ -289,6 +290,17 @@ class TestRunCreateView(LoginRequiredMixin, FormView):
         ctx["version_row_counts"] = {
             str(v.pk): v.row_count for v in version_qs
         }
+        labelled_map = {
+            str(row["version_id"]): row["cnt"]
+            for row in TestCaseRow.objects.filter(
+                version__in=version_qs, has_expected_output=True
+            )
+            .values("version_id")
+            .annotate(cnt=Count("id"))
+        }
+        ctx["version_labelled_counts"] = {
+            str(v.pk): labelled_map.get(str(v.pk), 0) for v in version_qs
+        }
         return ctx
 
     def post(self, request, *args, **kwargs):
@@ -312,6 +324,8 @@ class TestRunCreateView(LoginRequiredMixin, FormView):
             messages.error(self.request, "Prompt template must belong to the same test case.")
             return redirect("core:testrun_create")
 
+        only_labelled = bool(form.cleaned_data.get("only_labelled_rows"))
+
         with transaction.atomic():
             run = TestRun.objects.create(
                 test_case_version=version,
@@ -319,6 +333,7 @@ class TestRunCreateView(LoginRequiredMixin, FormView):
                 model_config=model_config,
                 row_limit=row_limit,
                 row_selection_spec=canonical_spec,
+                only_labelled_rows=only_labelled,
                 prompt_snapshot=prompt_template.template_text,
                 rows_total=selected_count,
                 created_by=self.request.user,
@@ -548,6 +563,10 @@ class TestRunDetailView(LoginRequiredMixin, DetailView):
         for result in page_results:
             result.display_id = result.test_case_row.get_display_id(id_column)
 
+        from core.services.row_history import attach_historical_to_test_run_results
+
+        ctx["edited_after_run_count"] = attach_historical_to_test_run_results(page_results)
+
         ctx["page_obj"] = page_obj
         ctx["page_results"] = page_results
         ctx["id_column"] = id_column
@@ -711,6 +730,10 @@ class TestRunResultsPartialView(LoginRequiredMixin, View):
         page_results = list(page_obj.object_list)
         for result in page_results:
             result.display_id = result.test_case_row.get_display_id(id_column)
+
+        from core.services.row_history import attach_historical_to_test_run_results
+
+        attach_historical_to_test_run_results(page_results)
 
         return render(request, "core/testrun_results_partial.html", {
             "test_run": run,

@@ -1,0 +1,29 @@
+<div style="font-size: 0.84rem;">
+    <p style="margin: 0 0 0.75rem; color: var(--muted);">
+        Row <strong>#{{ row.row_number }}</strong> of {{ version }}
+    </p>
+    {% if edits %}
+    <div style="display: flex; flex-direction: column; gap: 0.6rem;">
+        {% for e in edits %}
+        <div style="border: 1px solid var(--border); border-radius: 6px; padding: 0.65rem 0.8rem; background: rgba(0,0,0,0.16);">
+            <div style="display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.3rem;">
+                <strong><code>{{ e.column_name }}</code></strong>
+                <span style="color: var(--muted); font-size: 0.76rem;">
+                    {{ e.edited_at|date:"d M Y H:i" }} · by {% if e.edited_by %}{{ e.edited_by.username }}{% else %}unknown{% endif %} · {{ e.get_source_display }}
+                </span>
+            </div>
+            <div style="font-size: 0.8rem; color: var(--muted);">
+                <span style="color: var(--error); text-decoration: line-through;">{{ e.old_value|default:"(empty)" }}</span>
+                →
+                <span style="color: var(--success);">{{ e.new_value|default:"(empty)" }}</span>
+            </div>
+            {% if e.reason %}
+            <div style="font-size: 0.78rem; color: var(--muted); margin-top: 0.25rem;">Reason: {{ e.reason }}</div>
+            {% endif %}
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p style="color: var(--muted);">No edits recorded for this row.</p>
+    {% endif %}
+</div>

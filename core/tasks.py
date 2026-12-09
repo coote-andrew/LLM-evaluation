@@ -240,6 +240,8 @@ def execute_test_run(self, run_id: str, segment_id: str | None = None) -> None:
         max_concurrency = _effective_max_concurrency(model_config.max_concurrency)
 
         rows_qs = TestCaseRow.objects.filter(version=version).order_by("row_number")
+        if run.only_labelled_rows:
+            rows_qs = rows_qs.filter(has_expected_output=True)
         succeeded_row_ids = TestRunResult.objects.filter(
             test_run=run, status=ResultStatus.SUCCESS
         ).values("test_case_row_id")

@@ -208,6 +208,18 @@
         {% endwith %}
     </div>
 
+    {# --- Only labelled rows --- #}
+    <div class="form-group" style="max-width: 480px;">
+        <label style="display: flex; align-items: center; gap: 0.45rem; font-weight: 500; cursor: pointer;">
+            <input type="checkbox" name="only_labelled_rows" id="id_only_labelled_rows"
+                   {% if form.only_labelled_rows.value %}checked{% endif %}
+                   style="width: auto; accent-color: var(--accent);">
+            Only run on rows with ground-truth labels
+        </label>
+        <div class="help-text" id="labelled-count-hint">Select a dataset version to see how many rows have labels.</div>
+        {% if form.only_labelled_rows.errors %}<p style="color:var(--error); font-size:0.85rem;">{{ form.only_labelled_rows.errors|join:", " }}</p>{% endif %}
+    </div>
+
     <div id="cost-estimate" class="cost-estimate">
         <div>Rough estimated cost: <span class="amount" id="cost-estimate-amount">—</span></div>
         <div class="note">Rough estimate only — actual cost depends on real token usage.</div>
@@ -224,6 +236,7 @@
 </form>
 
 {{ prompt_lengths|json_script:"prompt-lengths-data" }}
+{{ version_labelled_counts|json_script:"version-labelled-counts-data" }}
 <script>
 (function () {
     var select = document.getElementById('id_prompt_template');
@@ -296,6 +309,13 @@
     var phiWarning = document.getElementById('phi-warning');
     var costBox = document.getElementById('cost-estimate');
     var costAmount = document.getElementById('cost-estimate-amount');
+    var onlyLabelledCb = document.getElementById('id_only_labelled_rows');
+    var labelledHint = document.getElementById('labelled-count-hint');
+    var versionLabelledCounts = {};
+    var labelledEl = document.getElementById('version-labelled-counts-data');
+    if (labelledEl) {
+        try { versionLabelledCounts = JSON.parse(labelledEl.textContent || '{}'); } catch (e) { versionLabelledCounts = {}; }
+    }
     var promptLengths = {};
     var lengthsEl = document.getElementById('prompt-lengths-data');
     if (lengthsEl) {
@@ -352,11 +372,25 @@
         return { count: count, ranges: merged };
     }
 
+    function selectedLabelledCount() {
+        var vid = versionSelect && versionSelect.value;
+        return (vid && versionLabelledCounts[vid] != null) ? versionLabelledCounts[vid] : 0;
+    }
+
     function syncRowModeUI() {
         var mode = selectedMode();
         var maxRow = selectedDatasetRowCount();
+        var labelledCnt = selectedLabelledCount();
+        if (labelledHint) {
+            if (versionSelect && versionSelect.value) {
+                labelledHint.textContent = labelledCnt + ' of ' + maxRow + ' rows have ground-truth labels.';
+            } else {
+                labelledHint.textContent = 'Select a dataset version to see how many rows have labels.';
+            }
+        }
         if (allRowsCountLabel) {
-            allRowsCountLabel.textContent = maxRow > 0 ? '(' + maxRow + ' rows)' : '';
+            var effAll = (onlyLabelledCb && onlyLabelledCb.checked) ? labelledCnt : maxRow;
+            allRowsCountLabel.textContent = maxRow > 0 ? '(' + effAll + ' rows)' : '';
         }
         if (firstNWrap) firstNWrap.style.display = mode === 'first_n' ? '' : 'none';
         if (customRowsWrap) customRowsWrap.style.display = mode === 'custom' ? '' : 'none';
@@ -424,11 +458,12 @@
             return;
         }
         var maxRow = selectedDatasetRowCount();
+        var effectiveMax = (onlyLabelledCb && onlyLabelledCb.checked) ? selectedLabelledCount() : maxRow;
         var mode = selectedMode();
-        var rows = maxRow;
+        var rows = effectiveMax;
         if (mode === 'first_n') {
             var limit = rowLimitInput && rowLimitInput.value ? parseInt(rowLimitInput.value, 10) : NaN;
-            if (!isNaN(limit) && limit > 0) rows = Math.min(maxRow, limit);
+            if (!isNaN(limit) && limit > 0) rows = Math.min(effectiveMax, limit);
         } else if (mode === 'custom') {
             var parsed = parseRowSpecClient(rowSpecInput ? rowSpecInput.value : '', maxRow);
             rows = parsed.count || 0;
@@ -458,6 +493,7 @@
     if (promptSelect) promptSelect.addEventListener('change', updateCostEstimate);
     if (rowLimitInput) rowLimitInput.addEventListener('input', updateCostEstimate);
     if (rowSpecInput) rowSpecInput.addEventListener('input', syncRowModeUI);
+    if (onlyLabelledCb) onlyLabelledCb.addEventListener('change', syncRowModeUI);
     modeRadios.forEach(function (r) { r.addEventListener('change', syncRowModeUI); });
 
     filterModelsForPhi();

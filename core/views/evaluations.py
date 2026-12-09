@@ -722,6 +722,12 @@ class EvaluationRunDetailView(LoginRequiredMixin, DetailView):
         for er in page_results:
             er.display_id = er.test_run_result.test_case_row.get_display_id(id_column)
 
+        from core.services.row_history import attach_historical_to_eval_results
+
+        ctx["edited_after_eval_count"] = attach_historical_to_eval_results(
+            page_results, eval_run_timestamp=self.object.created_at
+        )
+
         ctx["page_obj"] = page_obj
         ctx["page_results"] = page_results
         ctx["id_column"] = id_column

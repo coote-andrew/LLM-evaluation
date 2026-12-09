@@ -1,0 +1,223 @@
+{% extends "base.html" %}
+
+{% block title %}Label Data — {{ test_case.name }} v{{ version.version_number }}{% endblock %}
+
+{% block content %}
+<style>
+    .label-shell { display: grid; grid-template-columns: 1.15fr 1fr; gap: 1.25rem; align-items: start; }
+    @media (max-width: 960px) { .label-shell { grid-template-columns: 1fr; } }
+    .pane { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.25rem; }
+    .pane h2 { margin: 0 0 0.75rem; font-size: 1rem; }
+    .input-block { margin-bottom: 0.85rem; }
+    .input-block .col-lbl { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.2rem; }
+    .input-block .col-val {
+        background: rgba(0,0,0,0.18); border: 1px solid var(--border); border-radius: 6px;
+        padding: 0.65rem 0.8rem; white-space: pre-wrap; word-break: break-word;
+        font-size: 0.86rem; line-height: 1.5; max-height: 360px; overflow-y: auto;
+    }
+    .label-field-card {
+        border: 1px solid var(--border); border-radius: 6px; padding: 0.75rem 0.9rem;
+        margin-bottom: 0.85rem; background: rgba(0,0,0,0.12);
+    }
+    .label-field-card label.field-title { display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.15rem; }
+    .label-field-card .field-meta { font-size: 0.74rem; color: var(--muted); margin-bottom: 0.5rem; }
+    .pill-row { display: flex; gap: 0.45rem; flex-wrap: wrap; }
+    .pill-opt {
+        display: inline-flex; align-items: center; gap: 0.35rem;
+        padding: 0.3rem 0.65rem; border: 1px solid var(--border); border-radius: 999px;
+        background: var(--surface); font-size: 0.82rem; cursor: pointer;
+    }
+    .progress-bar-track { height: 6px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; margin-top: 0.35rem; }
+    .progress-bar-fill { height: 100%; background: var(--accent); }
+</style>
+
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem;">
+    <div>
+        <h1 style="margin: 0;">Label Data — {{ test_case.name }} · v{{ version.version_number }}</h1>
+        <div style="font-size: 0.84rem; color: var(--muted); margin-top: 0.2rem;">
+            {{ labelled_count }} of {{ total_rows }} rows labelled ({{ labelled_pct }}%)
+        </div>
+        <div class="progress-bar-track" style="width: 260px;">
+            <div class="progress-bar-fill" style="width: {{ labelled_pct }}%;"></div>
+        </div>
+    </div>
+    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center;">
+        <form method="get" style="display: flex; gap: 0.35rem; align-items: center;">
+            <input type="number" name="row" min="1" max="{{ total_rows }}" placeholder="Row #" style="width: 85px; padding: 0.3rem 0.45rem; font-size: 0.82rem;">
+            <button type="submit" class="btn btn-sm btn-secondary">Jump</button>
+        </form>
+        {% if next_unlabelled_num %}
+        <a href="?row={{ next_unlabelled_num }}" class="btn btn-sm btn-secondary">Next unlabelled (#{{ next_unlabelled_num }}) →</a>
+        {% endif %}
+        <a href="{% url 'core:testcaseversion_data' pk=version.pk %}" class="btn btn-sm btn-secondary">Browse Table</a>
+        <a href="{% url 'core:testcase_detail' pk=test_case.pk %}" class="btn btn-sm btn-secondary">← Project</a>
+    </div>
+</div>
+
+{% if can_edit %}
+<details style="margin-bottom: 1.25rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem 1rem;" {% if not label_columns %}open{% endif %}>
+    <summary style="cursor: pointer; font-weight: 600; font-size: 0.88rem; color: var(--accent);">
+        Define Label Columns ({{ label_columns|length }} configured)
+    </summary>
+    <p style="font-size: 0.8rem; color: var(--muted); margin: 0.45rem 0 0.75rem;">
+        Column names automatically start with <code>output_</code> so they work immediately with Field Match, AI Judge, Sensitivity/Specificity, and Excel export. Every field can be left blank/skipped per row.
+    </p>
+    <form method="post" action="{% url 'core:dataset_label_column_create' pk=version.pk %}" style="display: grid; grid-template-columns: 1fr 1fr 1fr 1.2fr auto; gap: 0.5rem; align-items: end; flex-wrap: wrap;">
+        {% csrf_token %}
+        <div>
+            <label style="display:block; font-size:0.74rem; color:var(--muted);">Column name</label>
+            <input type="text" name="name" required placeholder="e.g. has_sepsis" style="width:100%; padding:0.35rem 0.5rem; font-size:0.84rem;">
+        </div>
+        <div>
+            <label style="display:block; font-size:0.74rem; color:var(--muted);">Question / label</label>
+            <input type="text" name="label" placeholder="e.g. Does the note indicate sepsis?" style="width:100%; padding:0.35rem 0.5rem; font-size:0.84rem;">
+        </div>
+        <div>
+            <label style="display:block; font-size:0.74rem; color:var(--muted);">Field type</label>
+            <select name="field_type" id="new-col-type" onchange="document.getElementById('new-col-choices-wrap').style.opacity = (this.value==='single_select'||this.value==='multi_select') ? '1' : '0.45';" style="width:100%; padding:0.35rem 0.5rem; font-size:0.84rem;">
+                {% for val, disp in label_field_types %}
+                <option value="{{ val }}">{{ disp }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div id="new-col-choices-wrap" style="opacity: 0.45;">
+            <label style="display:block; font-size:0.74rem; color:var(--muted);">Allowed options (comma-separated, for list types)</label>
+            <input type="text" name="choices" placeholder="e.g. Positive, Negative, Uncertain" style="width:100%; padding:0.35rem 0.5rem; font-size:0.84rem;">
+        </div>
+        <button type="submit" class="btn btn-sm">+ Add column</button>
+    </form>
+
+    {% if label_columns %}
+    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.75rem;">
+        {% for c in label_columns %}
+        <div style="display: inline-flex; align-items: center; gap: 0.4rem; background: rgba(0,0,0,0.2); border: 1px solid var(--border); border-radius: 5px; padding: 0.25rem 0.55rem; font-size: 0.78rem;">
+            <code>{{ c.name }}</code>
+            <span style="color: var(--muted);">({{ c.get_field_type_display }})</span>
+            <form method="post" action="{% url 'core:dataset_label_column_delete' version_pk=version.pk col_pk=c.pk %}" style="display:inline;" onsubmit="return confirm('Remove schema for {{ c.name }}? Existing row values are kept.');">
+                {% csrf_token %}
+                <button type="submit" style="background:none; border:none; color:var(--muted); cursor:pointer; padding:0 0.2rem;" title="Remove label column">×</button>
+            </form>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+</details>
+{% endif %}
+
+{% if row %}
+<div class="label-shell">
+    <div class="pane">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
+            <h2 style="margin: 0;">
+                Row #{{ row.row_number }}
+                {% if display_id %}<span class="row-id-badge" style="margin-left: 0.4rem;">{{ display_id }}</span>{% endif %}
+            </h2>
+            <div style="display: flex; gap: 0.35rem;">
+                {% if prev_row_num %}<a href="?row={{ prev_row_num }}" class="btn btn-sm btn-secondary">← Prev</a>{% endif %}
+                {% if next_row_num %}<a href="?row={{ next_row_num }}" class="btn btn-sm btn-secondary">Next →</a>{% endif %}
+            </div>
+        </div>
+
+        {% for col_name, val in row.input_fields.items %}
+        <div class="input-block">
+            <div class="col-lbl">{{ col_name }}</div>
+            <div class="col-val">{{ val|default:"—" }}</div>
+        </div>
+        {% empty %}
+        <p style="color: var(--muted);">No input fields on this row.</p>
+        {% endfor %}
+
+        {% if attachments %}
+        <div class="input-block">
+            <div class="col-lbl">Attachments</div>
+            <ul style="margin: 0.25rem 0 0; padding-left: 1.2rem; font-size: 0.84rem;">
+                {% for att in attachments %}
+                <li><code>{{ att.column }}</code>: {{ att.path }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+    </div>
+
+    <div class="pane">
+        <h2>Ground-Truth Labels</h2>
+        {% if not label_columns %}
+        <p style="color: var(--muted); font-size: 0.86rem;">
+            No label columns defined yet. Use <strong>Define Label Columns</strong> above to add boolean, list, tag, or free-text fields.
+        </p>
+        {% else %}
+        <form method="post" action="{% url 'core:testcaseversion_label' pk=version.pk %}">
+            {% csrf_token %}
+            <input type="hidden" name="row_id" value="{{ row.pk }}">
+
+            {% for fs in field_states %}
+            <div class="label-field-card">
+                <label class="field-title">{{ fs.col.label|default:fs.col.name }}</label>
+                <div class="field-meta"><code>{{ fs.col.name }}</code> · {{ fs.col.get_field_type_display }} · optional</div>
+
+                {% if fs.col.field_type == 'boolean' %}
+                <div class="pill-row">
+                    <label class="pill-opt">
+                        <input type="radio" name="label__{{ fs.col.name }}" value="true" {% if fs.value == 'true' %}checked{% endif %} {% if not can_edit %}disabled{% endif %}>
+                        Yes (true)
+                    </label>
+                    <label class="pill-opt">
+                        <input type="radio" name="label__{{ fs.col.name }}" value="false" {% if fs.value == 'false' %}checked{% endif %} {% if not can_edit %}disabled{% endif %}>
+                        No (false)
+                    </label>
+                    <label class="pill-opt">
+                        <input type="radio" name="label__{{ fs.col.name }}" value="" {% if not fs.value %}checked{% endif %} {% if not can_edit %}disabled{% endif %}>
+                        Blank / Skip
+                    </label>
+                </div>
+
+                {% elif fs.col.field_type == 'single_select' %}
+                <div class="pill-row">
+                    {% for opt in fs.col.choices %}
+                    <label class="pill-opt">
+                        <input type="radio" name="label__{{ fs.col.name }}" value="{{ opt }}" {% if fs.value == opt %}checked{% endif %} {% if not can_edit %}disabled{% endif %}>
+                        {{ opt }}
+                    </label>
+                    {% endfor %}
+                    <label class="pill-opt">
+                        <input type="radio" name="label__{{ fs.col.name }}" value="" {% if not fs.value %}checked{% endif %} {% if not can_edit %}disabled{% endif %}>
+                        Blank / Skip
+                    </label>
+                </div>
+
+                {% elif fs.col.field_type == 'multi_select' %}
+                <div class="pill-row">
+                    {% for opt in fs.col.choices %}
+                    <label class="pill-opt">
+                        <input type="checkbox" name="label__{{ fs.col.name }}" value="{{ opt }}" {% if opt in fs.selected_list %}checked{% endif %} {% if not can_edit %}disabled{% endif %}>
+                        {{ opt }}
+                    </label>
+                    {% endfor %}
+                </div>
+
+                {% elif fs.col.field_type == 'freeform_list' %}
+                <input type="text" name="label__{{ fs.col.name }}" value="{{ fs.value }}" placeholder="Enter items separated by semicolons, e.g. Diabetes; Hypertension" style="width: 100%; padding: 0.45rem 0.6rem; font-size: 0.85rem;" {% if not can_edit %}disabled{% endif %}>
+                <div style="font-size: 0.72rem; color: var(--muted); margin-top: 0.25rem;">Stored semicolon-separated so Field Match list scoring works automatically.</div>
+
+                {% else %}
+                <textarea name="label__{{ fs.col.name }}" rows="3" style="width: 100%; padding: 0.45rem 0.6rem; font-size: 0.85rem;" {% if not can_edit %}disabled{% endif %}>{{ fs.value }}</textarea>
+                {% endif %}
+            </div>
+            {% endfor %}
+
+            {% if can_edit %}
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.75rem;">
+                <button type="submit" name="action" value="save_next" class="btn">Save &amp; Next →</button>
+                <button type="submit" name="action" value="save_next_unlabelled" class="btn btn-secondary">Save &amp; Next Unlabelled</button>
+                <button type="submit" name="action" value="save_stay" class="btn btn-secondary">Save</button>
+                <button type="submit" name="action" value="skip" class="btn btn-secondary" style="margin-left: auto;">Skip →</button>
+            </div>
+            {% endif %}
+        </form>
+        {% endif %}
+    </div>
+</div>
+{% else %}
+<p style="color: var(--muted);">This dataset version has no rows.</p>
+{% endif %}
+{% endblock %}

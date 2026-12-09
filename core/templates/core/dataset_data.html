@@ -1,0 +1,227 @@
+{% extends "base.html" %}
+
+{% block title %}Data — {{ test_case.name }} v{{ version.version_number }}{% endblock %}
+
+{% block content %}
+<style>
+    .data-toolbar {
+        display: flex; gap: 0.65rem; flex-wrap: wrap; align-items: flex-end;
+        background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+        padding: 0.85rem 1rem; margin-bottom: 1rem;
+    }
+    .data-toolbar .tb-field { display: flex; flex-direction: column; gap: 0.2rem; }
+    .data-toolbar label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .data-toolbar input, .data-toolbar select {
+        padding: 0.35rem 0.55rem; font-size: 0.84rem;
+        border: 1px solid var(--border); border-radius: 5px;
+        background: var(--bg); color: var(--text);
+    }
+    .filter-chips { display: flex; gap: 0.4rem; flex-wrap: wrap; margin-bottom: 1rem; }
+    .filter-chip {
+        display: inline-block; padding: 0.25rem 0.65rem; border-radius: 999px;
+        font-size: 0.78rem; text-decoration: none;
+        border: 1px solid var(--border); color: var(--muted); background: var(--surface);
+    }
+    .filter-chip.active { border-color: var(--accent); color: var(--accent); background: rgba(124,196,255,0.1); }
+    .data-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    .data-table th, .data-table td {
+        padding: 0.55rem 0.7rem; border-bottom: 1px solid var(--border);
+        vertical-align: top; text-align: left;
+    }
+    .data-table th {
+        background: rgba(0,0,0,0.2); color: var(--muted); font-size: 0.74rem;
+        text-transform: uppercase; letter-spacing: 0.04em;
+    }
+    .cell-preview {
+        max-height: 4.8em; overflow: hidden; white-space: pre-wrap; word-break: break-word;
+        line-height: 1.4;
+    }
+    .edit-drawer {
+        background: rgba(124,196,255,0.05); border-top: 1px solid rgba(124,196,255,0.25);
+        padding: 0.9rem 1rem;
+    }
+    .edit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.75rem; }
+    .edit-grid label { display: block; font-size: 0.76rem; color: var(--muted); margin-bottom: 0.2rem; }
+    .edit-grid textarea {
+        width: 100%; min-height: 70px; padding: 0.45rem 0.6rem; font-size: 0.84rem;
+        background: var(--surface); border: 1px solid var(--border); border-radius: 5px;
+        color: var(--text); font-family: inherit;
+    }
+    .edited-pill {
+        display: inline-block; font-size: 0.68rem; padding: 0.1rem 0.4rem;
+        border-radius: 4px; background: rgba(227,179,65,0.14); color: #e3b341;
+        border: 1px solid rgba(227,179,65,0.35); margin-top: 0.2rem;
+    }
+</style>
+
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.85rem;">
+    <div>
+        <h1 style="margin: 0;">{{ test_case.name }} · v{{ version.version_number }} Data</h1>
+        <p style="margin: 0.25rem 0 0; color: var(--muted); font-size: 0.85rem;">
+            {{ version.row_count }} total rows · {{ labelled_count }} labelled · {{ unlabelled_count }} unlabelled
+        </p>
+    </div>
+    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+        <a href="{% url 'core:testcaseversion_label' pk=version.pk %}" class="btn btn-sm">Label Data</a>
+        <a href="{% url 'core:testcase_detail' pk=test_case.pk %}" class="btn btn-sm btn-secondary">← Back to Project</a>
+    </div>
+</div>
+
+{% if runs_using_version and can_edit %}
+<div style="background: rgba(227,179,65,0.1); border: 1px solid rgba(227,179,65,0.35); border-radius: 8px; padding: 0.65rem 0.95rem; margin-bottom: 1rem; font-size: 0.84rem; color: #e3b341;">
+    <strong>{{ runs_using_version }} test run{{ runs_using_version|pluralize }} already use v{{ version.version_number }}.</strong>
+    Editing a cell updates v{{ version.version_number }} for <em>future</em> runs and evaluations. Previous runs continue to display the original values they saw, marked with an <em>"Edited after run"</em> indicator.
+</div>
+{% endif %}
+
+<form method="get" class="data-toolbar">
+    <div class="tb-field">
+        <label for="jump-row-input">Go to row #</label>
+        <input type="number" id="jump-row-input" name="row" min="1" max="{{ version.row_count }}" value="{{ jump_row }}" placeholder="e.g. 4312" style="width: 115px;">
+    </div>
+    <div class="tb-field" style="flex: 1; min-width: 200px;">
+        <label for="search-q-input">Search ID or text</label>
+        <input type="text" id="search-q-input" name="q" value="{{ q }}" placeholder="Search value...">
+    </div>
+    <div class="tb-field">
+        <label for="search-col-select">Column</label>
+        <select id="search-col-select" name="col">
+            <option value="">All columns</option>
+            {% for c in input_columns %}
+            <option value="{{ c }}" {% if col == c %}selected{% endif %}>{{ c }}</option>
+            {% endfor %}
+            {% for c in output_columns %}
+            <option value="{{ c }}" {% if col == c %}selected{% endif %}>{{ c }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    {% if labelled_filter %}<input type="hidden" name="labelled" value="{{ labelled_filter }}">{% endif %}
+    {% if edited_filter %}<input type="hidden" name="edited" value="{{ edited_filter }}">{% endif %}
+    <button type="submit" class="btn btn-sm">Go / Search</button>
+    <a href="{% url 'core:testcaseversion_data' pk=version.pk %}" class="btn btn-sm btn-secondary">Reset</a>
+</form>
+
+<div class="filter-chips">
+    <a href="{% url 'core:testcaseversion_data' pk=version.pk %}" class="filter-chip {% if not labelled_filter and not edited_filter %}active{% endif %}">All rows ({{ version.row_count }})</a>
+    <a href="{% url 'core:testcaseversion_data' pk=version.pk %}?labelled=1" class="filter-chip {% if labelled_filter == '1' %}active{% endif %}">Labelled ({{ labelled_count }})</a>
+    <a href="{% url 'core:testcaseversion_data' pk=version.pk %}?labelled=0" class="filter-chip {% if labelled_filter == '0' %}active{% endif %}">Unlabelled ({{ unlabelled_count }})</a>
+    <a href="{% url 'core:testcaseversion_data' pk=version.pk %}?edited=1" class="filter-chip {% if edited_filter == '1' %}active{% endif %}">Edited</a>
+</div>
+
+{% if page_rows %}
+<div style="overflow-x: auto;">
+<table class="data-table">
+    <thead>
+        <tr>
+            <th style="width: 8.5rem;">Row{% if id_column %} / ID{% endif %}</th>
+            <th>Input fields</th>
+            <th>Expected outputs / labels</th>
+            <th style="width: 10rem;">Actions</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for r in page_rows %}
+        <tr>
+            <td>
+                <div style="font-weight: 600;">Row {{ r.row_number }}</div>
+                {% if r.display_id %}
+                <span class="row-id-badge" title="{{ id_column }}: {{ r.display_id }}">{{ r.display_id }}</span>
+                {% endif %}
+                {% if r.has_edits %}
+                <div><span class="edited-pill">Edited</span></div>
+                {% endif %}
+            </td>
+            <td>
+                <div class="cell-preview">{% for k, v in r.input_fields.items %}<strong>{{ k }}:</strong> {{ v|default:"—" }}{% if not forloop.last %}
+{% endif %}{% empty %}<span style="color:var(--muted);">—</span>{% endfor %}</div>
+            </td>
+            <td>
+                <div class="cell-preview">{% for k, v in r.expected_output_fields.items %}<strong>{{ k }}:</strong> {{ v|default:"—" }}{% if not forloop.last %}
+{% endif %}{% empty %}<span style="color:var(--muted);">Unlabelled</span>{% endfor %}</div>
+            </td>
+            <td>
+                <div style="display: flex; gap: 0.35rem; flex-wrap: wrap;">
+                    {% if can_edit %}
+                    <button type="button" class="btn btn-sm btn-secondary"
+                            onclick="const el = document.getElementById('edit-row-{{ r.pk }}'); el.hidden = !el.hidden;">
+                        Edit
+                    </button>
+                    {% endif %}
+                    <a href="{% url 'core:testcaseversion_label' pk=version.pk %}?row={{ r.row_number }}" class="btn btn-sm btn-secondary">Label</a>
+                    {% if r.has_edits %}
+                    <button type="button" class="btn btn-sm btn-secondary"
+                            hx-get="{% url 'core:testcaserow_history' version_pk=version.pk row_pk=r.pk %}"
+                            hx-target="#history-modal-body"
+                            hx-swap="innerHTML"
+                            onclick="document.getElementById('history-modal').classList.add('open')">
+                        History
+                    </button>
+                    {% endif %}
+                </div>
+            </td>
+        </tr>
+        {% if can_edit %}
+        <tr id="edit-row-{{ r.pk }}" hidden>
+            <td colspan="4" style="padding: 0;">
+                <form method="post" action="{% url 'core:testcaserow_edit' version_pk=version.pk row_pk=r.pk %}" class="edit-drawer">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    <div class="edit-grid">
+                        {% for col_name in input_columns %}
+                        <div>
+                            <label for="in-{{ r.pk }}-{{ col_name }}">Input: <code>{{ col_name }}</code></label>
+                            <textarea id="in-{{ r.pk }}-{{ col_name }}" name="input__{{ col_name }}">{% for k, v in r.input_fields.items %}{% if k == col_name %}{{ v }}{% endif %}{% endfor %}</textarea>
+                        </div>
+                        {% endfor %}
+                        {% for col_name in output_columns %}
+                        <div>
+                            <label for="out-{{ r.pk }}-{{ col_name }}">Expected output: <code>{{ col_name }}</code></label>
+                            <textarea id="out-{{ r.pk }}-{{ col_name }}" name="output__{{ col_name }}">{% for k, v in r.expected_output_fields.items %}{% if k == col_name %}{{ v }}{% endif %}{% endfor %}</textarea>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    <div style="display: flex; gap: 0.65rem; align-items: center; flex-wrap: wrap; margin-top: 0.75rem;">
+                        <input type="text" name="reason" placeholder="Optional edit reason (e.g. fixed typo in clinical note)" style="flex: 1; min-width: 220px; padding: 0.35rem 0.55rem; font-size: 0.82rem; background: var(--surface); border: 1px solid var(--border); border-radius: 5px; color: var(--text);">
+                        <button type="submit" class="btn btn-sm">Save changes</button>
+                        <button type="button" class="btn btn-sm btn-secondary" onclick="document.getElementById('edit-row-{{ r.pk }}').hidden = true;">Cancel</button>
+                    </div>
+                </form>
+            </td>
+        </tr>
+        {% endif %}
+        {% endfor %}
+    </tbody>
+</table>
+</div>
+
+<div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1rem;">
+    <div>
+        {% if has_prev %}
+        <a class="btn btn-sm btn-secondary" href="?start_row={{ prev_start_row }}&page_size={{ page_size }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if col %}&col={{ col|urlencode }}{% endif %}{% if labelled_filter %}&labelled={{ labelled_filter }}{% endif %}{% if edited_filter %}&edited={{ edited_filter }}{% endif %}">← Previous</a>
+        {% endif %}
+    </div>
+    <span style="font-size: 0.8rem; color: var(--muted);">
+        Showing {{ page_rows|length }} row{{ page_rows|length|pluralize }} (from row #{{ page_rows.0.row_number }})
+    </span>
+    <div>
+        {% if has_next %}
+        <a class="btn btn-sm btn-secondary" href="?start_row={{ next_start_row }}&page_size={{ page_size }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if col %}&col={{ col|urlencode }}{% endif %}{% if labelled_filter %}&labelled={{ labelled_filter }}{% endif %}{% if edited_filter %}&edited={{ edited_filter }}{% endif %}">Next →</a>
+        {% endif %}
+    </div>
+</div>
+{% else %}
+<p style="color: var(--muted);">No matching rows found.</p>
+{% endif %}
+
+<div id="history-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:1000; align-items:center; justify-content:center; padding:1rem;"
+     onclick="if(event.target===this)this.classList.remove('open')">
+    <div style="background:var(--surface); border:1px solid var(--border); border-radius:10px; max-width:640px; width:100%; max-height:80vh; overflow:auto; padding:1rem 1.25rem;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
+            <h3 style="margin:0;">Row Edit History</h3>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="document.getElementById('history-modal').classList.remove('open')">Close</button>
+        </div>
+        <div id="history-modal-body">Loading...</div>
+    </div>
+</div>
+<style>#history-modal.open { display: flex !important; }</style>
+{% endblock %}

@@ -129,6 +129,7 @@
                     <th>Output Columns</th>
                     <th>Display ID</th>
                     <th>Attachments</th>
+                    <th>Data &amp; Labels</th>
                     <th>Uploaded</th>
                 </tr>
             </thead>
@@ -164,6 +165,12 @@
                         {% else %}
                         —
                         {% endif %}
+                    </td>
+                    <td>
+                        <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+                            <a href="{% url 'core:testcaseversion_data' pk=v.pk %}" class="btn btn-sm btn-secondary">Browse / Edit</a>
+                            <a href="{% url 'core:testcaseversion_label' pk=v.pk %}" class="btn btn-sm btn-secondary">Label</a>
+                        </div>
                     </td>
                     <td style="color:var(--muted);">{{ v.uploaded_at|date:"M d, Y" }}</td>
                 </tr>

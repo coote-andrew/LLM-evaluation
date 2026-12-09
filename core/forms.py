@@ -380,6 +380,10 @@ class TestRunCreateForm(forms.Form):
         label="Specific rows & ranges",
         help_text="Enter 1-indexed row numbers separated by commas, e.g. 1, 2, 3-7, 15, 20-25.",
     )
+    only_labelled_rows = forms.BooleanField(
+        required=False,
+        label="Only run on rows with ground-truth labels",
+    )
 
     def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -472,19 +476,36 @@ class TestRunCreateForm(forms.Form):
 
         if version:
             max_row = version.row_count
+            only_labelled = bool(cleaned.get("only_labelled_rows"))
+            if only_labelled:
+                from core.models import TestCaseRow
+
+                labelled_count = TestCaseRow.objects.filter(
+                    version=version, has_expected_output=True
+                ).count()
+                if labelled_count == 0:
+                    self.add_error(
+                        "only_labelled_rows",
+                        "This dataset version has no labelled rows yet. Add labels first or uncheck this option.",
+                    )
+            else:
+                labelled_count = max_row
+
             if mode == "all":
                 cleaned["row_limit"] = None
                 cleaned["resolved_ranges"] = []
                 cleaned["canonical_selection_spec"] = "all"
-                cleaned["selected_row_count"] = max_row
+                cleaned["selected_row_count"] = labelled_count if only_labelled else max_row
             elif mode == "first_n":
                 if not row_limit:
                     self.add_error("row_limit", "Enter the number of rows to run.")
                 else:
-                    effective = min(row_limit, max_row)
-                    cleaned["resolved_ranges"] = [[1, effective]] if effective > 0 else []
+                    effective = min(row_limit, labelled_count if only_labelled else max_row)
+                    cleaned["resolved_ranges"] = [] if only_labelled else ([[1, effective]] if effective > 0 else [])
                     cleaned["canonical_selection_spec"] = (
-                        f"1-{effective}" if effective > 1 else ("1" if effective == 1 else "")
+                        f"first {effective} labelled"
+                        if only_labelled
+                        else (f"1-{effective}" if effective > 1 else ("1" if effective == 1 else ""))
                     )
                     cleaned["selected_row_count"] = effective
             elif mode == "custom":
