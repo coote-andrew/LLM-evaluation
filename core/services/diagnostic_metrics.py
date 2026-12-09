@@ -262,19 +262,24 @@ def _ratio(numerator: int, denominator: int) -> float | None:
     return round(numerator / denominator, 3)
 
 
-def compute_sens_spec(eval_run) -> list[dict] | None:
-    """Compute sensitivity, specificity, PPV, NPV, prevalence, and exclusion counts."""
+def compute_sens_spec_details(eval_run) -> tuple[list[dict] | None, list[dict]]:
+    """Compute sensitivity/specificity summaries AND per-row classification details.
+
+    Returns ``(summary_list_or_None, row_details)``. Each entry in ``row_details``
+    contains row metadata plus a ``fields`` dict keyed by check/field name with
+    ``raw_gt``, ``gt_class``, ``raw_pred``, ``pred_class``, and ``outcome``.
+    """
     flagged = get_sens_spec_checks(eval_run)
     if not flagged:
-        return None
+        return None, []
 
     results = list(
         eval_run.results.select_related(
             "test_run_result__test_case_row"
-        ).all()
+        ).order_by("test_run_result__test_case_row__row_number")
     )
     if not results:
-        return None
+        return None, []
 
     from core.services.row_history import attach_historical_to_eval_results
 
@@ -298,13 +303,16 @@ def compute_sens_spec(eval_run) -> list[dict] | None:
             "is_legacy": is_legacy,
         }
 
+    row_details: list[dict] = []
     for er in results:
         trr = er.test_run_result
+        tcr = trr.test_case_row
         expected_fields = getattr(er, "historical_expected_fields", None)
         if expected_fields is None:
-            expected_fields = trr.test_case_row.expected_output_fields or {}
+            expected_fields = tcr.expected_output_fields or {}
         assessment = er.assessment or {}
 
+        per_field: dict[str, dict] = {}
         for item in flagged:
             name = item["name"]
             s = stats[name]
@@ -323,6 +331,7 @@ def compute_sens_spec(eval_run) -> list[dict] | None:
             pred_source = cfg["prediction_source"]
             if pred_source == "model_field_value":
                 if trr.status != ResultStatus.SUCCESS or not isinstance(trr.response_parsed, dict):
+                    raw_pred = None
                     pred = None
                 else:
                     raw_pred = trr.response_parsed.get(name)
@@ -343,16 +352,39 @@ def compute_sens_spec(eval_run) -> list[dict] | None:
                 if pred is None:
                     s["excluded_prediction"] += 1
                 s["excluded_total"] += 1
-                continue
-
-            if gt and pred:
+                if gt is None and pred is None:
+                    outcome = "Excluded (GT & Pred)"
+                elif gt is None:
+                    outcome = "Excluded (GT)"
+                else:
+                    outcome = "Excluded (Pred)"
+            elif gt and pred:
                 s["tp"] += 1
+                outcome = "TP"
             elif gt and not pred:
                 s["fn"] += 1
+                outcome = "FN"
             elif not gt and pred:
                 s["fp"] += 1
+                outcome = "FP"
             else:
                 s["tn"] += 1
+                outcome = "TN"
+
+            per_field[name] = {
+                "raw_gt": raw_gt,
+                "gt_class": "Positive" if gt is True else ("Negative" if gt is False else "Excluded"),
+                "raw_pred": raw_pred,
+                "pred_class": "Positive" if pred is True else ("Negative" if pred is False else "Excluded"),
+                "outcome": outcome,
+            }
+
+        row_details.append({
+            "row": tcr,
+            "row_number": tcr.row_number,
+            "status": trr.status,
+            "fields": per_field,
+        })
 
     output = []
     for name, s in stats.items():
@@ -425,4 +457,10 @@ def compute_sens_spec(eval_run) -> list[dict] | None:
             "plain_summary": plain_summary,
         })
 
-    return output if output else None
+    return (output if output else None), row_details
+
+
+def compute_sens_spec(eval_run) -> list[dict] | None:
+    """Compute sensitivity, specificity, PPV, NPV, prevalence, and exclusion counts."""
+    summary, _ = compute_sens_spec_details(eval_run)
+    return summary

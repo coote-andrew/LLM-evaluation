@@ -65,7 +65,7 @@ from core.views.agents import (
     AgentVersionDiffView,
     AgentVersionSourceView,
 )
-from core.views.exports import ExportEvaluationRunView, ExportTestRunView
+from core.views.exports import ExportEvaluationRunView, ExportSensSpecView, ExportTestRunView
 from core.views.evaluations import (
     EvaluationConfigCreateView,
     EvaluationConfigDeleteView,
@@ -200,6 +200,7 @@ urlpatterns = [
     ),
     path("evaluations/<uuid:pk>/delete/", EvaluationRunDeleteView.as_view(), name="evaluationrun_delete"),
     path("evaluations/<uuid:pk>/export/", ExportEvaluationRunView.as_view(), name="evaluationrun_export"),
+    path("evaluations/<uuid:pk>/export-sens-spec/", ExportSensSpecView.as_view(), name="evaluationrun_export_sens_spec"),
     path("evaluations/<uuid:eval_run_id>/review/", HumanReviewView.as_view(), name="human_review"),
     path("agents/", AgentRegistryView.as_view(), name="agent_registry"),
     path(

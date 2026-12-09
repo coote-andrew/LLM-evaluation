@@ -719,3 +719,172 @@ def build_experiment_comparison_xlsx(
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def build_sens_spec_excel(
+    eval_run,
+    summary_metrics: list[dict],
+    row_details: list[dict],
+    *,
+    exported_by: str = "",
+) -> bytes:
+    """Build a 3-sheet .xlsx workbook for Sensitivity / Specificity analysis.
+
+    Sheet 1 (`Summary`): One row per sensitivity/specificity field/check with
+    TP/FP/TN/FN, Sensitivity, Specificity, PPV, NPV, Prevalence, exclusions,
+    and vocabulary settings.
+    Sheet 2 (`Row Analysis`): Row-by-row ground truth, model prediction, and
+    TP/FP/TN/FN/Excluded classification for every evaluated row.
+    Sheet 3 (`Export Info`): Run and evaluation metadata.
+    """
+    wb = Workbook()
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill(start_color="1F2937", end_color="1F2937", fill_type="solid")
+    truncation_counter = {"count": 0}
+
+    test_run = eval_run.test_run
+    version = test_run.test_case_version
+    test_case = version.test_case
+    id_column = (version.id_column or test_case.default_id_column or "").strip()
+
+    # Sheet 1: Summary
+    ws_summary = wb.active
+    ws_summary.title = "Summary"
+    summary_headers = [
+        "Field / Check",
+        "Ground Truth Column",
+        "Prediction Source",
+        "TP",
+        "FP",
+        "TN",
+        "FN",
+        "Classified Rows",
+        "Excluded (Total)",
+        "Excluded (Ground Truth)",
+        "Excluded (Prediction)",
+        "Sensitivity (%)",
+        "Specificity (%)",
+        "PPV (%)",
+        "NPV (%)",
+        "Prevalence (%)",
+        "Positive Values",
+        "Negative Values",
+        "Blank Policy",
+        "Case Sensitive",
+    ]
+    ws_summary.append(summary_headers)
+    for col_idx in range(1, len(summary_headers) + 1):
+        cell = ws_summary.cell(row=1, column=col_idx)
+        cell.font = header_font
+        cell.fill = header_fill
+
+    for s in summary_metrics:
+        cfg = s.get("sens_spec_config") or {}
+        ws_summary.append([
+            sanitise_excel_value(s["name"]),
+            sanitise_excel_value(s["expected_output_column"]),
+            sanitise_excel_value(s.get("prediction_source", "")),
+            s["tp"],
+            s["fp"],
+            s["tn"],
+            s["fn"],
+            s["classified_total"],
+            s["excluded_total"],
+            s["excluded_ground_truth"],
+            s["excluded_prediction"],
+            s["sensitivity_pct"] if s["sensitivity_pct"] is not None else "",
+            s["specificity_pct"] if s["specificity_pct"] is not None else "",
+            s["ppv_pct"] if s["ppv_pct"] is not None else "",
+            s["npv_pct"] if s["npv_pct"] is not None else "",
+            s["prevalence_pct"] if s["prevalence_pct"] is not None else "",
+            sanitise_excel_value(", ".join(str(v) for v in cfg.get("positive_values", []))),
+            sanitise_excel_value(", ".join(str(v) for v in cfg.get("negative_values", []))),
+            sanitise_excel_value(cfg.get("blank_policy", "exclude")),
+            "Yes" if cfg.get("case_sensitive") else "No",
+        ])
+    ws_summary.freeze_panes = "A2"
+    ws_summary.auto_filter.ref = ws_summary.dimensions
+
+    # Sheet 2: Row Analysis
+    ws_rows = wb.create_sheet(title="Row Analysis")
+    field_names = [s["name"] for s in summary_metrics]
+    row_headers = ["Row #"]
+    if id_column:
+        row_headers.append(f"ID ({id_column})")
+    row_headers.append("Run Status")
+    for fname in field_names:
+        row_headers.extend([
+            f"{fname} — Ground Truth",
+            f"{fname} — Model Prediction",
+            f"{fname} — Outcome",
+        ])
+
+    ws_rows.append(row_headers)
+    for col_idx in range(1, len(row_headers) + 1):
+        cell = ws_rows.cell(row=1, column=col_idx)
+        cell.font = header_font
+        cell.fill = header_fill
+
+    for item in row_details:
+        row_obj = item["row"]
+        vals = [item["row_number"]]
+        if id_column:
+            vals.append(sanitise_excel_value(_extract_row_display_id(row_obj, id_column)))
+        vals.append(sanitise_excel_value(item["status"]))
+        for fname in field_names:
+            finfo = item["fields"].get(fname) or {}
+            raw_gt = finfo.get("raw_gt")
+            raw_pred = finfo.get("raw_pred")
+            vals.append(
+                sanitise_excel_value(
+                    "" if raw_gt is None else str(raw_gt),
+                    truncation_counter=truncation_counter,
+                    cell_label=f"Row {item['row_number']} {fname} GT",
+                )
+            )
+            vals.append(
+                sanitise_excel_value(
+                    "" if raw_pred is None else str(raw_pred),
+                    truncation_counter=truncation_counter,
+                    cell_label=f"Row {item['row_number']} {fname} Pred",
+                )
+            )
+            vals.append(sanitise_excel_value(finfo.get("outcome", "")))
+        ws_rows.append(vals)
+    ws_rows.freeze_panes = "A2"
+    ws_rows.auto_filter.ref = ws_rows.dimensions
+
+    # Sheet 3: Export Info
+    ws_info = wb.create_sheet(title="Export Info")
+    ws_info.append(["Field", "Value"])
+    for col_idx in (1, 2):
+        cell = ws_info.cell(row=1, column=col_idx)
+        cell.font = header_font
+        cell.fill = header_fill
+
+    model_label = (
+        f"{test_run.model_config.name} ({test_run.model_config.model_name})"
+        if test_run.model_config
+        else "Unknown"
+    )
+    info_pairs = [
+        ("Project", test_case.name),
+        ("Dataset Version", f"v{version.version_number} ({version.original_filename})"),
+        ("Test Run ID", str(test_run.id)),
+        ("Model", model_label),
+        ("Evaluation Config", f"{eval_run.evaluation_config.name} (v{eval_run.evaluation_config.version_number})"),
+        ("Evaluation Type", eval_run.evaluation_config.get_eval_type_display()),
+        ("Evaluation Run ID", str(eval_run.id)),
+        ("Metrics Exported", len(summary_metrics)),
+        ("Rows Analysed", len(row_details)),
+        ("Exported at (UTC)", timezone.now().strftime("%Y-%m-%d %H:%M:%S UTC")),
+        ("Exported by", exported_by or "unknown"),
+    ]
+    if truncation_counter["count"]:
+        info_pairs.append(("Truncated cells", truncation_counter["count"]))
+    for k, v in info_pairs:
+        ws_info.append([sanitise_excel_value(k), sanitise_excel_value(v)])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

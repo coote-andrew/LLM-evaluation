@@ -5284,6 +5284,27 @@ class DiagnosticMetricsRedesignTests(DjangoTestCase):
         self.assertEqual(edit_resp.status_code, 200)
         self.assertIn("output_has_sepsis", edit_resp.context["output_columns"])
 
+        # Sensitivity/specificity Excel export contains Summary, Row Analysis, Export Info
+        from io import BytesIO
+        from openpyxl import load_workbook
+
+        export_resp = self.client.get(
+            reverse("core:evaluationrun_export_sens_spec", kwargs={"pk": eval_run.pk})
+        )
+        self.assertEqual(export_resp.status_code, 200)
+        wb = load_workbook(BytesIO(export_resp.content))
+        self.assertEqual(wb.sheetnames, ["Summary", "Row Analysis", "Export Info"])
+        summary_rows = list(wb["Summary"].iter_rows(values_only=True))
+        self.assertEqual(summary_rows[1][0], "output_has_sepsis")
+        self.assertEqual(summary_rows[1][3], 1)   # TP
+        self.assertEqual(summary_rows[1][5], 1)   # TN
+        self.assertEqual(summary_rows[1][11], 100.0)  # Sensitivity (%)
+        self.assertEqual(summary_rows[1][12], 100.0)  # Specificity (%)
+        analysis_rows = list(wb["Row Analysis"].iter_rows(values_only=True))
+        self.assertEqual(len(analysis_rows), 3)  # header + 2 rows
+        self.assertEqual(analysis_rows[1][-1], "TP")
+        self.assertEqual(analysis_rows[2][-1], "TN")
+
     def test_field_match_perfect_classifier_gets_100_sens_and_100_spec(self):
         """Regression test: correct negatives must be TN, never FP."""
         run, rows = self._make_run_with_rows([

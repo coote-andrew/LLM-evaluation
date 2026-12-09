@@ -92,7 +92,10 @@ details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
 <div style="margin-bottom: 1.5rem;">
     <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.75rem;">
         <h3 style="font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 0;">Diagnostic Accuracy (Sensitivity / Specificity)</h3>
-        <a href="{% url 'core:help_article' slug='sensitivity-and-specificity' %}" style="font-size: 0.78rem; color: var(--accent);">Guide: Sensitivity, Specificity, PPV &amp; NPV →</a>
+        <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+            <a href="{% url 'core:evaluationrun_export_sens_spec' pk=eval_run.pk %}" class="btn btn-sm btn-secondary">Export Sensitivity / Specificity (.xlsx)</a>
+            <a href="{% url 'core:help_article' slug='sensitivity-and-specificity' %}" style="font-size: 0.78rem; color: var(--accent);">Guide: Sensitivity, Specificity, PPV &amp; NPV →</a>
+        </div>
     </div>
     {% for s in sens_spec %}
     <div style="background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1rem;">
