@@ -90,6 +90,21 @@ def _criteria_items_for_eval_type(eval_type: str, scoring_criteria: dict) -> lis
     return []
 
 
+def _resolved_expected_column(eval_type: str, item: dict) -> str:
+    """Return the ground truth column name for a sens_spec item.
+
+    For Field Match, the field name itself matches the spreadsheet's expected
+    output column, so we assume it automatically when expected_output_column
+    is not explicitly set.
+    """
+    col = str(item.get("expected_output_column", "")).strip()
+    if col:
+        return col
+    if eval_type == EvalType.FIELD_MATCH:
+        return str(item.get("name", "")).strip()
+    return ""
+
+
 def validate_sens_spec_criteria(eval_type: str, scoring_criteria: dict) -> list[str]:
     """Validate sens_spec and sens_spec_config blocks on scoring_criteria items."""
     errors: list[str] = []
@@ -114,7 +129,7 @@ def validate_sens_spec_criteria(eval_type: str, scoring_criteria: dict) -> list[
                 f"Sensitivity / specificity on '{name}' is only supported for boolean fields."
             )
 
-        if not str(item.get("expected_output_column", "")).strip():
+        if not _resolved_expected_column(eval_type, item):
             errors.append(
                 f"Select a ground truth column for sensitivity / specificity on '{name}'."
             )
@@ -224,10 +239,13 @@ def get_sens_spec_checks(eval_run) -> list[dict]:
     for item in items:
         if not isinstance(item, dict):
             continue
-        if not (item.get("sens_spec") and item.get("expected_output_column")):
+        expected_col = _resolved_expected_column(eval_type, item)
+        if not (item.get("sens_spec") and expected_col):
             continue
         if requires_boolean and item.get("type") not in (None, "boolean"):
             continue
+        if item.get("expected_output_column") != expected_col:
+            item = {**item, "expected_output_column": expected_col}
         flagged.append(item)
     return flagged
 

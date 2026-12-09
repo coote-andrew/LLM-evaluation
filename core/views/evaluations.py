@@ -77,6 +77,22 @@ def _validate_evaluation_definition(
 # Evaluation config
 # ---------------------------------------------------------------------------
 
+def _project_output_columns(test_case) -> list[str]:
+    """Return deduplicated output_* columns across all versions (latest first) + label columns."""
+    seen: set[str] = set()
+    cols: list[str] = []
+    for version in test_case.versions.order_by("-version_number"):
+        for col in version.output_columns or []:
+            if col and col not in seen:
+                seen.add(col)
+                cols.append(col)
+    for col in test_case.label_columns.order_by("display_order", "name").values_list("name", flat=True):
+        if col and col not in seen:
+            seen.add(col)
+            cols.append(col)
+    return cols
+
+
 class EvaluationConfigCreateView(LoginRequiredMixin, View):
     """Create an evaluation config for a test case."""
 
@@ -86,8 +102,7 @@ class EvaluationConfigCreateView(LoginRequiredMixin, View):
         return get_object_or_404(editable_projects(self.request.user), pk=test_case_id)
 
     def _base_context(self, test_case, form_data=None, editing=None):
-        latest_version = test_case.versions.order_by("-version_number").first()
-        output_columns = latest_version.output_columns if latest_version else []
+        output_columns = _project_output_columns(test_case)
         if form_data and not form_data.get("scoring_criteria_json"):
             form_data = form_data.copy()
             form_data["scoring_criteria_json"] = form_data.get(
@@ -167,8 +182,7 @@ class EvaluationConfigUpdateView(LoginRequiredMixin, View):
         )
 
     def _base_context(self, config, form_data=None):
-        latest_version = config.test_case.versions.order_by("-version_number").first()
-        output_columns = latest_version.output_columns if latest_version else []
+        output_columns = _project_output_columns(config.test_case)
         if form_data and not form_data.get("scoring_criteria_json"):
             form_data = form_data.copy()
             form_data["scoring_criteria_json"] = form_data.get(

@@ -956,6 +956,18 @@ function buildSensSpecRow(id, prefix, data, opts) {
         sourceNote = `<p class="ss-warn"><strong>Binary prediction field only:</strong> this boolean must record whether the <em>model predicted Positive</em> (e.g. <code>model_flagged_sepsis</code>). Do not enable on a general "Is the answer correct?" field — correctness is already shown as Accuracy.</p>`;
     }
 
+    const colControl = prefix === 'fm'
+        ? `<span id="${prefix}-ss-col-wrap-${id}" style="display:${checked ? 'flex' : 'none'}; align-items:center; gap:0.35rem; font-size:0.78rem; color:var(--muted);">
+                    Ground truth: <code class="ss-fm-col-name">${escHtml((data && (data.name || data.expected_output_column)) || 'same column')}</code>
+                </span>`
+        : `<span id="${prefix}-ss-col-wrap-${id}" style="display:${checked ? 'flex' : 'none'}; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--muted);">
+                    Ground truth column:
+                    <select class="ss-col-select ss-col-sel" onchange="this.dataset.userPicked='1'; updateSsPreview('${prefix}', ${id})">
+                        <option value="">— select output column —</option>
+                        ${colOptions}
+                    </select>
+                </span>`;
+
     return `
         <div class="sens-spec-row" id="${prefix}-ss-${id}" data-ss-prefix="${prefix}" data-ss-id="${id}" style="${isBinaryEligible ? '' : 'display:none;'}">
             <div class="ss-header">
@@ -963,13 +975,7 @@ function buildSensSpecRow(id, prefix, data, opts) {
                     <input type="checkbox" class="ss-enabled" id="${prefix}-ss-cb-${id}" ${checked} onchange="toggleSsCol('${prefix}', ${id})">
                     Track sensitivity / specificity
                 </label>
-                <span id="${prefix}-ss-col-wrap-${id}" style="display:${checked ? 'flex' : 'none'}; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--muted);">
-                    Ground truth column:
-                    <select class="ss-col-select ss-col-sel" onchange="this.dataset.userPicked='1'; updateSsPreview('${prefix}', ${id})">
-                        <option value="">— select output column —</option>
-                        ${colOptions}
-                    </select>
-                </span>
+                ${colControl}
                 <a href="${SS_HELP_URL}" target="_blank" rel="noopener" style="margin-left:auto; font-size:0.73rem; color:var(--accent);">What is this?</a>
             </div>
             <div class="ss-body ${checked ? 'open' : ''}" id="${prefix}-ss-body-${id}">
@@ -1046,7 +1052,16 @@ function updateSsPreview(prefix, id) {
     const posList = parseCsvList(posInput ? posInput.value : '');
     const negList = parseCsvList(negInput ? negInput.value : '');
     const blankPolicy = blankSel ? blankSel.value : 'exclude';
-    const colName = (colSel && colSel.value) ? colSel.value : 'output_column';
+    let colName = (colSel && colSel.value) ? colSel.value : '';
+    if (prefix === 'fm') {
+        const fmRow = document.querySelector(`[data-fm-field-id="${id}"]`);
+        const fmName = fmRow?.querySelector('.fm-name')?.value?.trim() || '';
+        colName = fmName || colName || 'output_column';
+        const badge = container.querySelector('.ss-fm-col-name');
+        if (badge) badge.textContent = fmName || 'same column';
+    } else if (!colName) {
+        colName = 'output_column';
+    }
     const exPos = posList[0] || 'yes';
     const exNeg = negList[0] || 'no';
 
@@ -1092,10 +1107,12 @@ function extractSensSpecFromRow(row, prefix) {
     if (!ssRow || ssRow.style.display === 'none') return null;
     const ssEnabled = ssRow.querySelector('.ss-enabled');
     if (!ssEnabled || !ssEnabled.checked) return null;
-    const ssColSel = ssRow.querySelector('.ss-col-sel');
-    let expectedCol = ssColSel ? ssColSel.value : '';
-    if (!expectedCol && prefix === 'fm') {
-        expectedCol = matchFmOutputColumn(row.querySelector('.fm-name')?.value);
+    let expectedCol = '';
+    if (prefix === 'fm') {
+        expectedCol = (row.querySelector('.fm-name')?.value || '').trim();
+    } else {
+        const ssColSel = ssRow.querySelector('.ss-col-sel');
+        expectedCol = ssColSel ? ssColSel.value : '';
     }
     const posVals = parseCsvList(ssRow.querySelector('.ss-pos-vals')?.value);
     const negVals = parseCsvList(ssRow.querySelector('.ss-neg-vals')?.value);
@@ -1441,15 +1458,7 @@ function addFmField(data) {
 }
 
 function syncFmSensSpecColumn(id, inputEl) {
-    const row = document.querySelector(`[data-fm-field-id="${id}"]`);
-    if (!row) return;
-    const colSel = row.querySelector('.ss-col-sel');
-    if (!colSel) return;
-    const matched = matchFmOutputColumn(inputEl.value);
-    if (!colSel.dataset.userPicked && matched) {
-        colSel.value = matched;
-        updateSsPreview('fm', id);
-    }
+    updateSsPreview('fm', id);
 }
 
 function onFmMatchTypeChange() {

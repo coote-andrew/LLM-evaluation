@@ -5241,6 +5241,43 @@ class DiagnosticMetricsRedesignTests(DjangoTestCase):
         self.assertIs(classify_binary_value("", blank_policy="negative"), False)
         self.assertIs(classify_binary_value(None, blank_policy="negative"), False)
 
+    def test_field_match_assumes_ground_truth_column_from_field_name(self):
+        from core.services.diagnostic_metrics import compute_sens_spec, validate_sens_spec_criteria
+
+        criteria = {
+            "fields": [{
+                "name": "output_has_sepsis",
+                "match_type": "exact",
+                "sens_spec": True,
+                # expected_output_column intentionally omitted for Field Match
+            }],
+        }
+        self.assertEqual(validate_sens_spec_criteria(EvalType.FIELD_MATCH, criteria), [])
+
+        run, _ = self._make_run_with_rows([
+            ("Y", {"output_has_sepsis": "Y"}, ResultStatus.SUCCESS, {"output_has_sepsis": True}),
+            ("N", {"output_has_sepsis": "N"}, ResultStatus.SUCCESS, {"output_has_sepsis": True}),
+        ])
+        cfg = EvaluationConfig.objects.create(
+            test_case=self.tc,
+            name="FM Assumed GT",
+            eval_type=EvalType.FIELD_MATCH,
+            scoring_criteria=criteria,
+            created_by=self.user,
+        )
+        eval_run = EvaluationRun.objects.create(
+            test_run=run, evaluation_config=cfg, status=RunStatus.COMPLETED, created_by=self.user
+        )
+        for trr in run.results.all():
+            EvaluationResult.objects.create(
+                evaluation_run=eval_run, test_run_result=trr, assessment={"output_has_sepsis": True}
+            )
+        metrics = compute_sens_spec(eval_run)
+        self.assertEqual(len(metrics), 1)
+        self.assertEqual(metrics[0]["expected_output_column"], "output_has_sepsis")
+        self.assertEqual(metrics[0]["sensitivity"], 1.0)
+        self.assertEqual(metrics[0]["specificity"], 1.0)
+
     def test_field_match_perfect_classifier_gets_100_sens_and_100_spec(self):
         """Regression test: correct negatives must be TN, never FP."""
         run, rows = self._make_run_with_rows([
