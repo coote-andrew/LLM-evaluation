@@ -95,6 +95,9 @@ class TestCaseDetailView(LoginRequiredMixin, DetailView):
         )
         context["recent_runs"] = list(project_runs[:RECENT_RUNS_ON_PROJECT])
         context["recent_runs_total"] = project_runs.count()
+        context["can_edit_project"] = editable_projects(self.request.user).filter(
+            pk=self.object.pk
+        ).exists()
         if manageable_projects(self.request.user).filter(pk=self.object.pk).exists():
             context["share_form"] = ShareForm(owner=self.object.created_by)
         return context
@@ -190,6 +193,8 @@ def upload_csv_view(request):
             try:
                 tc = editable_projects(request.user).get(pk=tc_id)
                 initial["test_case"] = tc
+                if tc.default_id_column:
+                    initial["id_column"] = tc.default_id_column
             except (TestCase.DoesNotExist, ValueError):
                 pass
         return render(request, "core/testcase_upload.html", {
@@ -215,6 +220,7 @@ def upload_csv_view(request):
     raw_group_by = form.cleaned_data.get("group_by_columns") or ""
     group_by_columns = [c.strip() for c in raw_group_by.split(",") if c.strip()] or None
     sort_by_column = form.cleaned_data.get("sort_by_column") or None
+    requested_id_column = (form.cleaned_data.get("id_column") or "").strip()
 
     try:
         flat = parse_upload(content, filename)
@@ -275,14 +281,37 @@ def upload_csv_view(request):
             "neg_values": ["false", "no", "0", "negative", "absent"],
         })
 
+    available_id_columns = list(parsed["input_columns"]) + list(parsed["output_columns"])
+    if requested_id_column:
+        if requested_id_column not in available_id_columns:
+            form.add_error(
+                "id_column",
+                f"Display ID column '{requested_id_column}' was not found among "
+                f"input_/output_ columns ({', '.join(available_id_columns)}).",
+            )
+            return render(request, "core/testcase_upload.html", {
+                "form": form,
+                "pos_values": ["true", "yes", "1", "positive", "present"],
+                "neg_values": ["false", "no", "0", "negative", "absent"],
+            })
+        resolved_id_column = requested_id_column
+    elif test_case and test_case.default_id_column in available_id_columns:
+        resolved_id_column = test_case.default_id_column
+    else:
+        resolved_id_column = ""
+
     with transaction.atomic():
         if not test_case:
             test_case = TestCase.objects.create(
                 name=parsed["original_filename"].rsplit(".", 1)[0],
                 description="",
+                default_id_column=resolved_id_column,
                 created_by=request.user,
                 visibility=Visibility.PRIVATE,
             )
+        elif requested_id_column and test_case.default_id_column != requested_id_column:
+            test_case.default_id_column = requested_id_column
+            test_case.save(update_fields=["default_id_column"])
         agg = test_case.versions.aggregate(max_v=Max("version_number"))
         next_version = (agg.get("max_v") or 0) + 1
 
@@ -294,6 +323,7 @@ def upload_csv_view(request):
             input_columns=parsed["input_columns"],
             output_columns=parsed["output_columns"],
             file_columns=parsed.get("file_columns", []),
+            id_column=resolved_id_column,
             row_count=parsed["row_count"],
             uploaded_by=request.user,
         )
@@ -321,3 +351,41 @@ def upload_csv_view(request):
         + (f" Stored {len(attachments)} referenced attachment(s)." if attachments else ""),
     )
     return redirect("core:testcase_detail", pk=test_case.pk)
+
+
+class TestCaseVersionIdColumnView(LoginRequiredMixin, View):
+    """Set or clear the display ID column for an existing project version."""
+
+    def post(self, request, pk):
+        version = get_object_or_404(
+            TestCaseVersion.objects.filter(
+                test_case__in=editable_projects(request.user)
+            ).select_related("test_case"),
+            pk=pk,
+        )
+        col = (request.POST.get("id_column") or "").strip()
+        allowed = list(version.input_columns or []) + list(version.output_columns or [])
+        if col and col not in allowed:
+            messages.error(
+                request,
+                f"Column '{col}' is not a valid input_ or output_ column on v{version.version_number}.",
+            )
+            return redirect("core:testcase_detail", pk=version.test_case_id)
+
+        version.id_column = col
+        version.save(update_fields=["id_column"])
+        if col and version.test_case.default_id_column != col:
+            version.test_case.default_id_column = col
+            version.test_case.save(update_fields=["default_id_column"])
+
+        if col:
+            messages.success(
+                request,
+                f"Display ID column for v{version.version_number} set to '{col}'.",
+            )
+        else:
+            messages.success(
+                request,
+                f"Cleared display ID column for v{version.version_number}.",
+            )
+        return redirect("core:testcase_detail", pk=version.test_case_id)

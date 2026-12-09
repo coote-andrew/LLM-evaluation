@@ -1,0 +1,163 @@
+<div class="inspector-hd">
+    <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; min-width: 0;">
+        <h3 style="margin: 0; font-size: 1rem;">Row {{ row.row_number }}</h3>
+        {% if display_id %}
+        <span class="tag" style="font-size: 0.78rem; padding: 0.15rem 0.45rem;" title="{{ id_column }}">{{ id_column }}: {{ display_id }}</span>
+        {% endif %}
+        <span class="badge badge-{{ result.status }}">{{ result.get_status_display }}</span>
+        {% if result.latency_ms %}<span style="color: var(--muted); font-size: 0.78rem;">{{ result.latency_ms }}ms</span>{% endif %}
+        <span style="color: var(--muted); font-size: 0.78rem;">{{ result.input_tokens }} in / {{ result.output_tokens }} out</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0;">
+        {% if prev_url %}
+        <button type="button" class="btn btn-sm btn-secondary" id="inspector-prev-btn"
+                hx-get="{{ prev_url }}"
+                hx-target="#row-inspector-body"
+                hx-swap="innerHTML"
+                title="Previous row (Left arrow)">← Prev</button>
+        {% else %}
+        <button type="button" class="btn btn-sm btn-secondary" disabled>← Prev</button>
+        {% endif %}
+        {% if next_url %}
+        <button type="button" class="btn btn-sm btn-secondary" id="inspector-next-btn"
+                hx-get="{{ next_url }}"
+                hx-target="#row-inspector-body"
+                hx-swap="innerHTML"
+                title="Next row (Right arrow)">Next →</button>
+        {% else %}
+        <button type="button" class="btn btn-sm btn-secondary" disabled>Next →</button>
+        {% endif %}
+        <button type="button" class="btn btn-sm btn-secondary" onclick="closeRowInspector()" title="Close (Esc)">✕ Close</button>
+    </div>
+</div>
+
+<div class="inspector-panes">
+    {# ── Left pane: Original data + Expected output / Prompt sent ── #}
+    <div class="inspector-pane">
+        <div class="inspector-pane-hd">
+            <div class="inspector-tabs" role="tablist">
+                <button type="button" class="inspector-tab active" data-tab="data" onclick="switchInspectorLeftTab(this, 'data')">Original data</button>
+                <button type="button" class="inspector-tab" data-tab="prompt" onclick="switchInspectorLeftTab(this, 'prompt')">Prompt sent</button>
+            </div>
+        </div>
+
+        <div class="inspector-pane-bd" data-left-panel="data">
+            <div class="inspector-section-label">Inputs</div>
+            {% if row.input_fields %}
+                {% for key, val in row.input_fields.items %}
+                <div class="inspector-field">
+                    <div class="inspector-field-hd">
+                        <code>{{ key }}</code>
+                        <button type="button" class="inspector-copy-btn" onclick="copyFromSibling(this)">Copy</button>
+                    </div>
+                    <div class="inspector-text-box" data-copy-source>{{ val }}</div>
+                </div>
+                {% endfor %}
+            {% else %}
+                <p style="color: var(--muted); font-size: 0.85rem;">No input fields recorded.</p>
+            {% endif %}
+
+            {% if row.expected_output_fields %}
+            <div class="inspector-section-label" style="margin-top: 1.25rem;">Expected output</div>
+                {% for key, val in row.expected_output_fields.items %}
+                <div class="inspector-field">
+                    <div class="inspector-field-hd">
+                        <code>{{ key }}</code>
+                        <button type="button" class="inspector-copy-btn" onclick="copyFromSibling(this)">Copy</button>
+                    </div>
+                    <div class="inspector-text-box" data-copy-source>{% if val != "" and val is not None %}{{ val }}{% else %}(empty){% endif %}</div>
+                </div>
+                {% endfor %}
+            {% endif %}
+
+            {% if row.file_fields %}
+            <div class="inspector-section-label" style="margin-top: 1.25rem;">Attachments</div>
+                {% for key, val in row.file_fields.items %}
+                <div class="inspector-field">
+                    <div class="inspector-field-hd"><code>{{ key }}</code></div>
+                    <div class="inspector-text-box">{{ val }}</div>
+                </div>
+                {% endfor %}
+            {% endif %}
+        </div>
+
+        <div class="inspector-pane-bd" data-left-panel="prompt" style="display: none;">
+            <div class="inspector-field-hd" style="margin-bottom: 0.4rem;">
+                <span class="inspector-section-label" style="margin: 0;">Exact prompt sent</span>
+                <button type="button" class="inspector-copy-btn" onclick="copyElementText('inspector-prompt-sent', this)">Copy prompt</button>
+            </div>
+            <div id="inspector-prompt-sent" class="inspector-text-box inspector-mono">{{ result.prompt_sent|default:"(empty)" }}</div>
+        </div>
+    </div>
+
+    {# ── Right pane: Model response + optional Evaluation assessment ── #}
+    <div class="inspector-pane">
+        <div class="inspector-pane-hd">
+            <span style="font-weight: 600; font-size: 0.85rem;">
+                Model response
+                <span style="font-weight: 400; color: var(--muted);">· {{ test_run.model_config.name }}</span>
+            </span>
+            <div style="display: flex; align-items: center; gap: 0.4rem; margin-left: auto;">
+                <button type="button" class="inspector-copy-btn" id="inspector-raw-toggle" onclick="toggleInspectorRaw(this)">Raw</button>
+                <button type="button" class="inspector-copy-btn" onclick="copyElementText('inspector-raw-response-src', this)">Copy response</button>
+            </div>
+        </div>
+
+        <div class="inspector-pane-bd">
+            {% if result.status == 'error' %}
+            <div style="background: rgba(248,81,73,0.1); border: 1px solid var(--error); border-radius: 6px; padding: 0.65rem 0.75rem; color: var(--error); font-size: 0.82rem; margin-bottom: 0.85rem; white-space: pre-wrap;">
+                {{ result.error_message }}
+            </div>
+            {% elif result.error_message %}
+            <div style="background: rgba(227,179,65,0.1); border: 1px solid var(--warning); border-radius: 6px; padding: 0.65rem 0.75rem; color: var(--warning); font-size: 0.82rem; margin-bottom: 0.85rem; white-space: pre-wrap;">
+                {{ result.error_message }}
+            </div>
+            {% endif %}
+
+            {% if mode == 'evaluation' and eval_result %}
+            <div style="background: rgba(124,196,255,0.06); border: 1px solid var(--border); border-radius: 6px; padding: 0.75rem; margin-bottom: 1rem;">
+                <div class="inspector-section-label" style="margin-bottom: 0.45rem;">
+                    Evaluation — {{ eval_run.evaluation_config.name }} v{{ eval_run.evaluation_config.version_number }}
+                    <span style="font-weight: 400; text-transform: none; color: var(--muted);">({{ eval_result.assessor_id }})</span>
+                </div>
+                {% if eval_result.assessment %}
+                <div style="display: flex; flex-wrap: wrap; gap: 0.5rem 1rem;">
+                    {% for key, val in eval_result.assessment.items %}
+                    <div style="font-size: 0.85rem;">
+                        <span style="color: var(--muted);">{{ key }}:</span>
+                        {% if val == True %}<span style="color: var(--success); font-weight: 600;">✓ yes</span>
+                        {% elif val == False %}<span style="color: var(--error); font-weight: 600;">✗ no</span>
+                        {% else %}<span>{{ val }}</span>
+                        {% endif %}
+                    </div>
+                    {% endfor %}
+                </div>
+                {% else %}
+                <span style="color: var(--muted); font-size: 0.82rem;">No structured assessment values.</span>
+                {% endif %}
+                {% if eval_result.notes %}
+                <div style="margin-top: 0.55rem; padding-top: 0.5rem; border-top: 1px solid var(--border); font-size: 0.82rem; white-space: pre-wrap;">
+                    <span style="color: var(--muted);">Notes:</span> {{ eval_result.notes }}
+                </div>
+                {% endif %}
+                {% if eval_result.judge_prompt_sent or eval_result.raw_judge_response %}
+                <details style="margin-top: 0.55rem;">
+                    <summary style="cursor: pointer; color: var(--accent); font-size: 0.8rem;">Judge prompt &amp; response</summary>
+                    {% if eval_result.judge_prompt_sent %}
+                    <div class="inspector-section-label" style="margin-top: 0.5rem;">Judge prompt</div>
+                    <div class="inspector-text-box inspector-mono">{{ eval_result.judge_prompt_sent }}</div>
+                    {% endif %}
+                    {% if eval_result.raw_judge_response %}
+                    <div class="inspector-section-label" style="margin-top: 0.5rem;">Judge response</div>
+                    <div class="inspector-text-box inspector-mono fmt-response">{{ eval_result.raw_judge_response }}</div>
+                    {% endif %}
+                </details>
+                {% endif %}
+            </div>
+            {% endif %}
+
+            <div id="inspector-formatted-response" class="inspector-text-box inspector-mono fmt-response">{{ result.raw_response|default:"(no response)" }}</div>
+            <div id="inspector-raw-response-src" class="inspector-text-box inspector-mono" style="display: none;">{{ result.raw_response|default:"(no response)" }}</div>
+        </div>
+    </div>
+</div>

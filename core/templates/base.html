@@ -345,6 +345,53 @@ function _hlJson(str) {
 function _esc(s) {
     return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
+
+function copyTextToClipboard(text, btn) {
+    var done = function () {
+        if (!btn) return;
+        var orig = btn.dataset.origLabel || btn.textContent;
+        btn.dataset.origLabel = orig;
+        btn.textContent = 'Copied ✓';
+        clearTimeout(btn._copyTimer);
+        btn._copyTimer = setTimeout(function () { btn.textContent = orig; }, 1800);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(function () {
+            _fallbackCopy(text);
+            done();
+        });
+    } else {
+        _fallbackCopy(text);
+        done();
+    }
+}
+
+function _fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+}
+
+function copyElementText(elId, btn) {
+    var el = document.getElementById(elId);
+    if (!el) return;
+    var val = ('value' in el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'))
+        ? el.value
+        : (el.textContent || '');
+    copyTextToClipboard(val, btn);
+}
+
+function copyFromSibling(btn) {
+    var field = btn && btn.closest('.inspector-field');
+    var src = field && field.querySelector('[data-copy-source]');
+    if (!src) return;
+    copyTextToClipboard(src.textContent || '', btn);
+}
 </script>
         {% block content %}{% endblock %}
     </main>

@@ -78,6 +78,15 @@ class TestCase(models.Model):
             "through models with all PHI approval checkboxes completed."
         ),
     )
+    default_id_column = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text=(
+            "Optional column name (e.g. input_csn) used as the row display ID "
+            "for new uploads in this project."
+        ),
+    )
     visibility = models.CharField(
         max_length=10,
         choices=Visibility.choices,
@@ -145,6 +154,15 @@ class TestCaseVersion(models.Model):
     input_columns = models.JSONField(default=list)  # Columns starting with input_
     output_columns = models.JSONField(default=list)  # Columns starting with output_
     file_columns = models.JSONField(default=list)  # Columns starting with file_
+    id_column = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text=(
+            "Optional column name whose value identifies each row in runs, "
+            "evaluations, and human review."
+        ),
+    )
     row_count = models.PositiveIntegerField(default=0)
     uploaded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -182,6 +200,23 @@ class TestCaseRow(models.Model):
 
     def __str__(self):
         return f"Row {self.row_number} of {self.version}"
+
+    def get_display_id(self, id_column: str | None = None) -> str:
+        """Return the row's configured display ID value, or empty string if unset."""
+        col = self.version.id_column if id_column is None else id_column
+        if not col:
+            return ""
+        if col in (self.input_fields or {}):
+            val = self.input_fields.get(col)
+        elif col in (self.expected_output_fields or {}):
+            val = self.expected_output_fields.get(col)
+        else:
+            val = None
+        return "" if val is None else str(val).strip()
+
+    @property
+    def display_id(self) -> str:
+        return self.get_display_id()
 
 
 def project_attachment_upload_to(instance, filename):

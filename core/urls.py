@@ -12,6 +12,7 @@ from core.views.cases import (
     TestCaseListView,
     TestCaseShareView,
     TestCaseUpdateView,
+    TestCaseVersionIdColumnView,
     upload_csv_view,
 )
 from core.views.prompt_templates import (
@@ -33,6 +34,7 @@ from core.views.runs import (
     TestRunDetailView,
     TestRunListView,
     TestRunPromptTemplateOptionsView,
+    TestRunResultInspectView,
     TestRunResultsPartialView,
     TestRunStatusView,
 )
@@ -48,6 +50,7 @@ from core.views.evaluations import (
     EvaluationConfigCreateView,
     EvaluationConfigDeleteView,
     EvaluationConfigUpdateView,
+    EvaluationResultInspectView,
     EvaluationRunCreateView,
     EvaluationRunDeleteView,
     EvaluationRunDetailView,
@@ -67,6 +70,11 @@ urlpatterns = [
     path("test-cases/", TestCaseListView.as_view(), name="testcase_list"),
     path("test-cases/create/", TestCaseCreateView.as_view(), name="testcase_create"),
     path("test-cases/upload/", upload_csv_view, name="testcase_upload"),
+    path(
+        "test-cases/versions/<uuid:pk>/id-column/",
+        TestCaseVersionIdColumnView.as_view(),
+        name="testcaseversion_id_column",
+    ),
     path("test-cases/<uuid:pk>/", TestCaseDetailView.as_view(), name="testcase_detail"),
     path("test-cases/<uuid:pk>/edit/", TestCaseUpdateView.as_view(), name="testcase_edit"),
     path("test-cases/<uuid:pk>/share/", TestCaseShareView.as_view(), name="testcase_share"),
@@ -118,10 +126,20 @@ urlpatterns = [
     path("runs/<uuid:pk>/cancel/", CancelTestRunView.as_view(), name="testrun_cancel"),
     path("runs/<uuid:pk>/status/", TestRunStatusView.as_view(), name="testrun_status"),
     path("runs/<uuid:pk>/results-partial/", TestRunResultsPartialView.as_view(), name="testrun_results_partial"),
+    path(
+        "runs/<uuid:run_pk>/results/<uuid:result_pk>/inspect/",
+        TestRunResultInspectView.as_view(),
+        name="testrun_result_inspect",
+    ),
     path("runs/<uuid:pk>/export/", ExportTestRunView.as_view(), name="testrun_export"),
     path("runs/<uuid:test_run_id>/evaluate/", EvaluationRunCreateView.as_view(), name="evaluationrun_create"),
     path("evaluations/", EvaluationRunListView.as_view(), name="evaluationrun_list"),
     path("evaluations/<uuid:pk>/", EvaluationRunDetailView.as_view(), name="evaluationrun_detail"),
+    path(
+        "evaluations/<uuid:eval_pk>/results/<uuid:eval_result_pk>/inspect/",
+        EvaluationResultInspectView.as_view(),
+        name="evaluationrun_result_inspect",
+    ),
     path("evaluations/<uuid:pk>/delete/", EvaluationRunDeleteView.as_view(), name="evaluationrun_delete"),
     path("evaluations/<uuid:pk>/export/", ExportEvaluationRunView.as_view(), name="evaluationrun_export"),
     path("evaluations/<uuid:eval_run_id>/review/", HumanReviewView.as_view(), name="human_review"),

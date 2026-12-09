@@ -21,7 +21,7 @@ def _parse_page_size(request, default=RESULTS_PAGE_SIZE_DEFAULT):
 
 from core.access import editable_projects, visible_model_configs, visible_projects, visible_test_runs
 from core.forms import TestRunCreateForm
-from core.models import ModelConfig, PromptTemplate, RunStatus, TestCaseVersion, TestRun
+from core.models import ModelConfig, PromptTemplate, RunStatus, TestCaseVersion, TestRun, TestRunResult
 from core.services.costing import format_aud
 from core.services.task_dispatch import dispatch_task
 from core.tasks import execute_test_run
@@ -354,9 +354,14 @@ class TestRunDetailView(LoginRequiredMixin, DetailView):
         )
         paginator = Paginator(results_qs, page_size)
         page_obj = paginator.get_page(self.request.GET.get("page", 1))
+        id_column = self.object.test_case_version.id_column
+        page_results = list(page_obj.object_list)
+        for result in page_results:
+            result.display_id = result.test_case_row.get_display_id(id_column)
 
         ctx["page_obj"] = page_obj
-        ctx["page_results"] = page_obj.object_list
+        ctx["page_results"] = page_results
+        ctx["id_column"] = id_column
         ctx["is_paginated"] = paginator.num_pages > 1
         ctx["page_size"] = page_size
         ctx["is_tail_page"] = (
@@ -513,15 +518,86 @@ class TestRunResultsPartialView(LoginRequiredMixin, View):
         )
         paginator = Paginator(results_qs, page_size)
         page_obj = paginator.get_page(request.GET.get("page", 1))
+        id_column = run.test_case_version.id_column
+        page_results = list(page_obj.object_list)
+        for result in page_results:
+            result.display_id = result.test_case_row.get_display_id(id_column)
 
         return render(request, "core/testrun_results_partial.html", {
             "test_run": run,
             "page_obj": page_obj,
-            "page_results": page_obj.object_list,
+            "page_results": page_results,
+            "id_column": id_column,
             "is_paginated": paginator.num_pages > 1,
             "page_size": page_size,
             "is_tail_page": (
                 run.status in ("pending", "running")
                 and page_obj.number == paginator.num_pages
+            ),
+        })
+
+
+class TestRunResultInspectView(LoginRequiredMixin, View):
+    """HTMX partial: side-by-side modal comparing original row data and model response."""
+
+    def get(self, request, run_pk, result_pk):
+        run = get_object_or_404(
+            visible_test_runs(request.user).select_related(
+                "prompt_template",
+                "model_config",
+                "test_case_version__test_case",
+            ),
+            pk=run_pk,
+        )
+        result = get_object_or_404(
+            TestRunResult.objects.select_related("test_case_row"),
+            pk=result_pk,
+            test_run=run,
+        )
+        row = result.test_case_row
+        id_column = run.test_case_version.id_column
+        display_id = row.get_display_id(id_column)
+
+        prev_result = (
+            TestRunResult.objects.filter(
+                test_run=run,
+                test_case_row__row_number__lt=row.row_number,
+            )
+            .order_by("-test_case_row__row_number")
+            .values_list("pk", flat=True)
+            .first()
+        )
+        next_result = (
+            TestRunResult.objects.filter(
+                test_run=run,
+                test_case_row__row_number__gt=row.row_number,
+            )
+            .order_by("test_case_row__row_number")
+            .values_list("pk", flat=True)
+            .first()
+        )
+
+        return render(request, "core/_row_inspector_modal.html", {
+            "mode": "test_run",
+            "test_run": run,
+            "result": result,
+            "row": row,
+            "id_column": id_column,
+            "display_id": display_id,
+            "prev_url": (
+                reverse_lazy(
+                    "core:testrun_result_inspect",
+                    kwargs={"run_pk": run.pk, "result_pk": prev_result},
+                )
+                if prev_result
+                else None
+            ),
+            "next_url": (
+                reverse_lazy(
+                    "core:testrun_result_inspect",
+                    kwargs={"run_pk": run.pk, "result_pk": next_result},
+                )
+                if next_result
+                else None
             ),
         })

@@ -4777,3 +4777,258 @@ class CostCompareAndSpendTests(DjangoTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["estimated_spend_aud"], Decimal("20.0000"))
         self.assertEqual(response.context["priced_run_count"], 1)
+
+
+class WorkspaceUIAndInspectorTests(DjangoTestCase):
+    """Tests for prompt editor upgrades, row display IDs, and side-by-side inspector."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username="ui_owner", password="pw")
+        self.viewer = User.objects.create_user(username="ui_viewer", password="pw")
+        self.outsider = User.objects.create_user(username="ui_outsider", password="pw")
+        self.tc = TestCase.objects.create(
+            name="Clinical Notes",
+            created_by=self.owner,
+            visibility=Visibility.SHARED,
+        )
+        ProjectShare.objects.create(
+            project=self.tc,
+            user=self.viewer,
+            role=ShareRole.VIEWER,
+        )
+        self.version = TestCaseVersion.objects.create(
+            test_case=self.tc,
+            version_number=1,
+            original_filename="notes.csv",
+            column_names=["input_csn", "input_note", "output_dx"],
+            input_columns=["input_csn", "input_note"],
+            output_columns=["output_dx"],
+            id_column="input_csn",
+            row_count=2,
+            uploaded_by=self.owner,
+        )
+        self.row1 = TestCaseRow.objects.create(
+            version=self.version,
+            row_number=1,
+            input_fields={"input_csn": "CSN-1001", "input_note": "Patient presents with chest pain."},
+            expected_output_fields={"output_dx": "angina"},
+        )
+        self.row2 = TestCaseRow.objects.create(
+            version=self.version,
+            row_number=2,
+            input_fields={"input_csn": "CSN-1002", "input_note": "Patient has type 2 diabetes."},
+            expected_output_fields={"output_dx": "diabetes"},
+        )
+        self.pt = PromptTemplate.objects.create(
+            test_case=self.tc,
+            name="Extract DX",
+            template_text="Extract diagnosis from: {input_note}",
+            response_format=ResponseFormat.JSON,
+            created_by=self.owner,
+        )
+        self.mc = ModelConfig.objects.create(
+            name="Local Model",
+            provider=Provider.LOCAL,
+            model_name="llama",
+            created_by=self.owner,
+            visibility=Visibility.PUBLIC,
+        )
+        self.run = TestRun.objects.create(
+            test_case_version=self.version,
+            prompt_template=self.pt,
+            model_config=self.mc,
+            prompt_snapshot=self.pt.template_text,
+            status=RunStatus.COMPLETED,
+            rows_total=2,
+            rows_completed=2,
+            created_by=self.owner,
+        )
+        self.res1 = TestRunResult.objects.create(
+            test_run=self.run,
+            test_case_row=self.row1,
+            prompt_sent="Extract diagnosis from: Patient presents with chest pain.",
+            raw_response='{"output_dx": "angina"}',
+            status=ResultStatus.SUCCESS,
+        )
+        self.res2 = TestRunResult.objects.create(
+            test_run=self.run,
+            test_case_row=self.row2,
+            prompt_sent="Extract diagnosis from: Patient has type 2 diabetes.",
+            raw_response='{"output_dx": "diabetes"}',
+            status=ResultStatus.SUCCESS,
+        )
+        self.eval_cfg = EvaluationConfig.objects.create(
+            test_case=self.tc,
+            name="Human Eval",
+            eval_type=EvalType.HUMAN,
+            scoring_criteria={"review_fields": [{"name": "correct", "type": "boolean", "label": "Correct?"}]},
+            created_by=self.owner,
+        )
+        self.eval_run = EvaluationRun.objects.create(
+            evaluation_config=self.eval_cfg,
+            test_run=self.run,
+            status=EvalRunStatus.IN_PROGRESS,
+            created_by=self.owner,
+        )
+        self.er1 = EvaluationResult.objects.create(
+            evaluation_run=self.eval_run,
+            test_run_result=self.res1,
+            assessor_type=AssessorType.HUMAN,
+            assessor_id="ui_owner",
+            assessment={"correct": True},
+            notes="Spot on",
+        )
+        self.er2 = EvaluationResult.objects.create(
+            evaluation_run=self.eval_run,
+            test_run_result=self.res2,
+            assessor_type=AssessorType.HUMAN,
+            assessor_id="ui_owner",
+            assessment={"correct": False},
+            notes="Missed subtype",
+        )
+        self.client.force_login(self.owner)
+
+    def test_prompt_editor_has_large_textarea_and_copy_button(self):
+        url = reverse("core:prompttemplate_edit", kwargs={"pk": self.pt.pk})
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "prompt-editor-textarea")
+        self.assertContains(response, "Copy prompt")
+        self.assertContains(response, "insertPromptPlaceholder")
+
+    def test_upload_with_valid_and_invalid_id_column(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        csv_bytes = b"input_case_id,input_text,output_label\nC-1,Hello,yes\nC-2,World,no\n"
+        # Invalid id_column rejected
+        bad_resp = self.client.post(
+            reverse("core:testcase_upload"),
+            {
+                "test_case": str(self.tc.pk),
+                "file": SimpleUploadedFile("bad.csv", csv_bytes, content_type="text/csv"),
+                "id_column": "input_nonexistent",
+            },
+        )
+        self.assertEqual(bad_resp.status_code, 200)
+        self.assertContains(bad_resp, "not found")
+        self.assertEqual(self.tc.versions.count(), 1)
+
+        # Valid id_column stored on version and project default
+        ok_resp = self.client.post(
+            reverse("core:testcase_upload"),
+            {
+                "test_case": str(self.tc.pk),
+                "file": SimpleUploadedFile("good.csv", csv_bytes, content_type="text/csv"),
+                "id_column": "input_case_id",
+            },
+        )
+        self.assertEqual(ok_resp.status_code, 302)
+        v2 = self.tc.versions.get(version_number=2)
+        self.assertEqual(v2.id_column, "input_case_id")
+        self.tc.refresh_from_db()
+        self.assertEqual(self.tc.default_id_column, "input_case_id")
+
+        # Subsequent upload with blank id_column auto-inherits default_id_column
+        inherit_resp = self.client.post(
+            reverse("core:testcase_upload"),
+            {
+                "test_case": str(self.tc.pk),
+                "file": SimpleUploadedFile("v3.csv", csv_bytes, content_type="text/csv"),
+                "id_column": "",
+            },
+        )
+        self.assertEqual(inherit_resp.status_code, 302)
+        v3 = self.tc.versions.get(version_number=3)
+        self.assertEqual(v3.id_column, "input_case_id")
+
+    def test_version_id_column_endpoint_permissions_and_updates(self):
+        url = reverse("core:testcaseversion_id_column", kwargs={"pk": self.version.pk})
+
+        # Viewer cannot update
+        self.client.force_login(self.viewer)
+        resp = self.client.post(url, {"id_column": "output_dx"})
+        self.assertEqual(resp.status_code, 404)
+
+        # Owner can update and clear
+        self.client.force_login(self.owner)
+        resp = self.client.post(url, {"id_column": "output_dx"})
+        self.assertEqual(resp.status_code, 302)
+        self.version.refresh_from_db()
+        self.assertEqual(self.version.id_column, "output_dx")
+
+        resp_clear = self.client.post(url, {"id_column": ""})
+        self.assertEqual(resp_clear.status_code, 302)
+        self.version.refresh_from_db()
+        self.assertEqual(self.version.id_column, "")
+
+    def test_display_id_shown_across_run_eval_and_human_review(self):
+        run_resp = self.client.get(reverse("core:testrun_detail", kwargs={"pk": self.run.pk}))
+        self.assertEqual(run_resp.status_code, 200)
+        self.assertContains(run_resp, "CSN-1001")
+        self.assertContains(run_resp, "table-layout: fixed")
+        self.assertContains(run_resp, "Copy prompt")
+
+        partial_resp = self.client.get(
+            reverse("core:testrun_results_partial", kwargs={"pk": self.run.pk})
+        )
+        self.assertEqual(partial_resp.status_code, 200)
+        self.assertContains(partial_resp, "CSN-1001")
+        self.assertContains(partial_resp, "CSN-1002")
+
+        eval_resp = self.client.get(
+            reverse("core:evaluationrun_detail", kwargs={"pk": self.eval_run.pk})
+        )
+        self.assertEqual(eval_resp.status_code, 200)
+        self.assertContains(eval_resp, "CSN-1001")
+
+        review_resp = self.client.get(
+            reverse("core:human_review", kwargs={"eval_run_id": self.eval_run.pk})
+        )
+        self.assertEqual(review_resp.status_code, 200)
+        self.assertContains(review_resp, "CSN-1001")
+
+    def test_testrun_result_inspector_side_by_side_and_access(self):
+        url1 = reverse(
+            "core:testrun_result_inspect",
+            kwargs={"run_pk": self.run.pk, "result_pk": self.res1.pk},
+        )
+        url2 = reverse(
+            "core:testrun_result_inspect",
+            kwargs={"run_pk": self.run.pk, "result_pk": self.res2.pk},
+        )
+        resp = self.client.get(url1)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "CSN-1001")
+        self.assertContains(resp, "Patient presents with chest pain.")
+        self.assertContains(resp, "angina")
+        self.assertIsNone(resp.context["prev_url"])
+        self.assertEqual(str(resp.context["next_url"]), url2)
+
+        # Viewer has read access
+        self.client.force_login(self.viewer)
+        self.assertEqual(self.client.get(url1).status_code, 200)
+
+        # Outsider is blocked
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.client.get(url1).status_code, 404)
+
+    def test_evaluation_result_inspector_includes_assessment_and_nav(self):
+        url1 = reverse(
+            "core:evaluationrun_result_inspect",
+            kwargs={"eval_pk": self.eval_run.pk, "eval_result_pk": self.er1.pk},
+        )
+        url2 = reverse(
+            "core:evaluationrun_result_inspect",
+            kwargs={"eval_pk": self.eval_run.pk, "eval_result_pk": self.er2.pk},
+        )
+        resp = self.client.get(url2)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "CSN-1002")
+        self.assertContains(resp, "Missed subtype")
+        self.assertContains(resp, "Patient has type 2 diabetes.")
+        self.assertEqual(resp.context["prev_url"], url1)
+        self.assertIsNone(resp.context["next_url"])
+
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.client.get(url2).status_code, 404)
+

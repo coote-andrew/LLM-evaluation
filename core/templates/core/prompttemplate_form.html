@@ -2,38 +2,180 @@
 
 {% block title %}Prompt Template - Cicada{% endblock %}
 
+{% block extra_css %}
+<style>
+.prompt-form-wrap {
+    max-width: 1120px;
+}
+.prompt-meta-grid {
+    display: grid;
+    grid-template-columns: 2fr 1fr;
+    gap: 1rem;
+    margin-bottom: 1rem;
+    max-width: 760px;
+}
+@media (max-width: 680px) {
+    .prompt-meta-grid { grid-template-columns: 1fr; }
+}
+.prompt-meta-grid input[type="text"],
+.prompt-meta-grid select {
+    max-width: 100%;
+}
+.placeholder-bar {
+    margin-bottom: 1rem;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+}
+.placeholder-pill {
+    padding: 0.22rem 0.55rem;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 0.8rem;
+    color: var(--accent);
+    cursor: pointer;
+}
+.placeholder-pill:hover {
+    border-color: var(--accent);
+    background: rgba(124, 196, 255, 0.12);
+}
+.prompt-editor-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.4rem;
+}
+.prompt-editor-header label {
+    margin: 0;
+    font-weight: 600;
+    font-size: 0.9rem;
+}
+.prompt-editor-tools {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+}
+.prompt-stats {
+    font-size: 0.78rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+form textarea.prompt-editor-textarea {
+    width: 100%;
+    max-width: 100%;
+    min-height: 380px;
+    padding: 0.85rem 1rem;
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 0.86rem;
+    line-height: 1.55;
+    resize: vertical;
+}
+</style>
+{% endblock %}
+
 {% block content %}
-<h1>{% if is_update %}Edit{% elif object %}Edit{% else %}Create{% endif %} Prompt Template</h1>
-{% if is_update %}
-<p style="color:var(--muted); font-size:0.85rem; margin-bottom:0.5rem;">
-    Saving will create a new version. The current version is preserved in history.
-</p>
-{% endif %}
-{% if test_case %}<p>Test case: {{ test_case.name }}</p>{% endif %}
-
-{% if input_columns %}
-<div style="margin-bottom: 1.25rem; padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface);">
-  <p style="margin: 0 0 0.5rem; font-weight: 600; font-size: 0.875rem;">Available input columns</p>
-  <div style="display: flex; flex-wrap: wrap; gap: 0.4rem;">
-    {% for col in input_columns %}
-    <code style="padding: 0.2rem 0.5rem; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; font-size: 0.8rem; user-select: all;">{{ "{" }}{{ col }}{{ "}" }}</code>
-    {% endfor %}
-  </div>
-</div>
-{% endif %}
-
-<p>Use <code>{column_name}</code> placeholders for input columns in your template text.</p>
-
-<form method="post">
-    {% csrf_token %}
-    {{ form.as_p }}
-    <p style="margin-top: 1rem;">
-        <button type="submit" class="btn">Save</button>
-        {% if test_case %}
-        <a href="{% url 'core:testcase_detail' pk=test_case.pk %}" class="btn btn-secondary">Cancel</a>
-        {% else %}
-        <a href="{% url 'core:testcase_list' %}" class="btn btn-secondary">Cancel</a>
-        {% endif %}
+<div class="prompt-form-wrap">
+    <h1>{% if is_update %}Edit{% elif object %}Edit{% else %}Create{% endif %} Prompt Template</h1>
+    {% if is_update %}
+    <p style="color:var(--muted); font-size:0.85rem; margin-bottom:0.5rem;">
+        Saving will create a new version. The current version is preserved in history.
     </p>
-</form>
+    {% endif %}
+    {% if test_case %}<p style="margin-bottom: 1rem;">Project: <strong>{{ test_case.name }}</strong></p>{% endif %}
+
+    {% if input_columns %}
+    <div class="placeholder-bar">
+        <p style="margin: 0 0 0.45rem; font-weight: 600; font-size: 0.85rem;">
+            Available input columns
+            <span style="font-weight: 400; color: var(--muted); font-size: 0.78rem;">— click any column to insert its placeholder at the cursor</span>
+        </p>
+        <div style="display: flex; flex-wrap: wrap; gap: 0.4rem;">
+            {% for col in input_columns %}
+            <button type="button" class="placeholder-pill" onclick="insertPromptPlaceholder('{{ "{" }}{{ col }}{{ "}" }}')">{{ "{" }}{{ col }}{{ "}" }}</button>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    <form method="post">
+        {% csrf_token %}
+        {% if form.non_field_errors %}
+        <div style="color: var(--error); margin-bottom: 0.75rem;">{{ form.non_field_errors }}</div>
+        {% endif %}
+
+        <div class="prompt-meta-grid">
+            <div>
+                <label for="{{ form.name.id_for_label }}" style="font-weight: 600;">{{ form.name.label }}</label>
+                {{ form.name }}
+                {% if form.name.errors %}<div style="color:var(--error); font-size:0.82rem;">{{ form.name.errors }}</div>{% endif %}
+            </div>
+            <div>
+                <label for="{{ form.response_format.id_for_label }}" style="font-weight: 600;">{{ form.response_format.label }}</label>
+                {{ form.response_format }}
+                {% if form.response_format.errors %}<div style="color:var(--error); font-size:0.82rem;">{{ form.response_format.errors }}</div>{% endif %}
+            </div>
+        </div>
+
+        <div style="margin-bottom: 1rem;">
+            <div class="prompt-editor-header">
+                <label for="{{ form.template_text.id_for_label }}">Prompt template text</label>
+                <div class="prompt-editor-tools">
+                    <span id="prompt-char-stats" class="prompt-stats"></span>
+                    <button type="button" id="copy-prompt-btn" class="btn btn-sm btn-secondary"
+                            onclick="copyElementText('{{ form.template_text.id_for_label }}', this)">
+                        Copy prompt
+                    </button>
+                </div>
+            </div>
+            {{ form.template_text }}
+            {% if form.template_text.errors %}<div style="color:var(--error); font-size:0.82rem;">{{ form.template_text.errors }}</div>{% endif %}
+            <p style="font-size: 0.78rem; color: var(--muted); margin: 0.35rem 0 0;">
+                Use <code>{column_name}</code> placeholders for input columns. Drag the bottom-right corner to resize vertically.
+            </p>
+        </div>
+
+        <p style="margin-top: 1.25rem;">
+            <button type="submit" class="btn">Save</button>
+            {% if test_case %}
+            <a href="{% url 'core:testcase_detail' pk=test_case.pk %}" class="btn btn-secondary">Cancel</a>
+            {% else %}
+            <a href="{% url 'core:testcase_list' %}" class="btn btn-secondary">Cancel</a>
+            {% endif %}
+        </p>
+    </form>
+</div>
+
+<script>
+(function () {
+    var ta = document.getElementById('{{ form.template_text.id_for_label }}');
+    var stats = document.getElementById('prompt-char-stats');
+
+    function updateStats() {
+        if (!ta || !stats) return;
+        var chars = ta.value.length;
+        var approxTokens = Math.ceil(chars / 4);
+        stats.textContent = chars.toLocaleString() + ' chars · ~' + approxTokens.toLocaleString() + ' tokens';
+    }
+
+    window.insertPromptPlaceholder = function (token) {
+        if (!ta) return;
+        var start = ta.selectionStart || 0;
+        var end = ta.selectionEnd || 0;
+        ta.value = ta.value.slice(0, start) + token + ta.value.slice(end);
+        ta.selectionStart = ta.selectionEnd = start + token.length;
+        ta.focus();
+        updateStats();
+    };
+
+    if (ta) {
+        ta.addEventListener('input', updateStats);
+        updateStats();
+    }
+})();
+</script>
 {% endblock %}

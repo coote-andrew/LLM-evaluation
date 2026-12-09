@@ -9,33 +9,18 @@
     .meta-card .label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.25rem; }
     .meta-card .value { font-size: 1rem; font-weight: 600; }
 
-    .results-table { width: 100%; border-collapse: collapse; }
-    .results-table th, .results-table td { padding: 0.6rem 0.75rem; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+    .results-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+    .results-table th, .results-table td { padding: 0.6rem 0.75rem; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; overflow: hidden; }
     .results-table th { background: rgba(0,0,0,0.2); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
     .results-table tr:hover { background: rgba(255,255,255,0.02); }
 
     details { margin: 0; }
     details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; white-space: nowrap; }
     details summary:hover { color: var(--accent-hover); }
-    .log-block {
-        margin-top: 0.5rem;
-        background: #0d1117;
-        border: 1px solid var(--border);
-        border-radius: 4px;
-        padding: 0.75rem;
-        font-family: 'Consolas', 'Cascadia Code', monospace;
-        font-size: 0.75rem;
-        white-space: pre-wrap;
-        word-break: break-word;
-        max-height: 300px;
-        overflow-y: auto;
-        color: var(--text);
-        min-width: 320px;
-    }
     .error-row td { background: rgba(248,81,73,0.05); }
     .warning-row td { background: rgba(227,179,65,0.05); }
-    .error-msg { color: var(--error); font-size: 0.8rem; margin-top: 0.4rem; }
-    .warning-msg { color: var(--warning); font-size: 0.8rem; margin-top: 0.4rem; }
+    .error-msg { color: var(--error); font-size: 0.8rem; margin-top: 0.2rem; word-break: break-word; }
+    .warning-msg { color: var(--warning); font-size: 0.8rem; margin-top: 0.2rem; word-break: break-word; }
 
     .auto-refresh { font-size: 0.85rem; color: var(--muted); }
     .prompt-snapshot { background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 1rem; font-family: monospace; font-size: 0.8rem; white-space: pre-wrap; word-break: break-word; max-height: 200px; overflow-y: auto; margin-top: 0.5rem; }
@@ -147,7 +132,10 @@
 {% if test_run.prompt_snapshot %}
 <details style="margin-bottom: 1.5rem;">
     <summary style="cursor: pointer; color: var(--accent);">Prompt template used</summary>
-    <div class="prompt-snapshot">{{ test_run.prompt_snapshot }}</div>
+    <div style="display: flex; justify-content: flex-end; margin-top: 0.4rem;">
+        <button type="button" class="btn btn-sm btn-secondary" onclick="copyElementText('run-prompt-snapshot', this)">Copy prompt</button>
+    </div>
+    <div id="run-prompt-snapshot" class="prompt-snapshot">{{ test_run.prompt_snapshot }}</div>
 </details>
 {% endif %}
 
@@ -203,17 +191,21 @@
     {% endif %}
 </div>
 
-<h2>Results</h2>
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
+    <h2 style="margin-bottom: 0.5rem;">Results</h2>
+    <span style="font-size: 0.8rem; color: var(--muted);">Click <strong>Inspect</strong> on any row to compare original data and model response side by side.</span>
+</div>
 
 <div id="results-section"
      {% if is_tail_page %}
      hx-get="{% url 'core:testrun_results_partial' pk=test_run.pk %}?page={{ page_obj.number }}&page_size={{ page_size }}"
      hx-trigger="every 10s"
      hx-swap="innerHTML"
-     hx-on::after-swap="document.querySelectorAll('#results-section .fmt-response').forEach(formatResponse)"
      {% endif %}>
     {% include "core/testrun_results_partial.html" %}
 </div>
+
+{% include "core/_row_inspector_shell.html" %}
 
 {% if test_run.status == 'running' or test_run.status == 'pending' %}
 <script>

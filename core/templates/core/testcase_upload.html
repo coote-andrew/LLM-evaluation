@@ -18,6 +18,10 @@
     <p>{{ form.bundle.label_tag }} {{ form.bundle }}</p>
     {% if form.bundle.help_text %}<p style="font-size:0.83rem;color:var(--muted);margin-top:-0.5rem;">{{ form.bundle.help_text }}</p>{% endif %}
     {% if form.bundle.errors %}<div style="color:var(--error);font-size:0.85rem;">{{ form.bundle.errors }}</div>{% endif %}
+
+    <p>{{ form.id_column.label_tag }} {{ form.id_column }}</p>
+    {% if form.id_column.help_text %}<p style="font-size:0.83rem;color:var(--muted);margin-top:-0.5rem;max-width:640px;">{{ form.id_column.help_text }}</p>{% endif %}
+    {% if form.id_column.errors %}<div style="color:var(--error);font-size:0.85rem;">{{ form.id_column.errors }}</div>{% endif %}
     {% if form.group_by_columns.errors %}<div style="color:var(--error);font-size:0.85rem;">{{ form.group_by_columns.errors }}</div>{% endif %}
 
     <div style="margin-top:1rem;max-width:720px;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:1rem 1.25rem;font-size:0.85rem;">

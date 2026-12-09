@@ -9,7 +9,8 @@
 .pass { color: var(--success); }
 .fail { color: var(--error); }
 details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
-.log-block { background: #0d1117; border: 1px solid var(--border); border-radius: 4px; padding: 0.6rem; font-family: monospace; font-size: 0.75rem; white-space: pre-wrap; word-break: break-word; max-height: 200px; overflow-y: auto; margin-top: 0.4rem; }
+.eval-results-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.eval-results-table th, .eval-results-table td { vertical-align: top; overflow: hidden; }
 </style>
 
 <div style="display: flex; align-items: baseline; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap;">
@@ -160,35 +161,49 @@ details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
 </p>
 {% endif %}
 
-<h2>Results</h2>
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
+    <h2 style="margin-bottom: 0.5rem;">Results</h2>
+    <span style="font-size: 0.8rem; color: var(--muted);">Click <strong>Inspect</strong> on any row to compare inputs, expected output, model response, and assessment side by side.</span>
+</div>
 
 {% if page_results %}
 <div style="overflow-x: auto;">
-<table>
+<table class="eval-results-table">
+    <colgroup>
+        <col style="width: 9.5rem;">
+        <col style="width: 18%;">
+        <col style="width: 18%;">
+        <col>
+        <col style="width: 18%;">
+        <col style="width: 6.5rem;">
+    </colgroup>
     <thead>
         <tr>
-            <th>Row</th>
+            <th>Row{% if id_column %} / ID{% endif %}</th>
             <th>Assessment</th>
             <th>Expected output</th>
+            <th>Model response</th>
             {% if eval_run.evaluation_config.eval_type == 'ai_judge' %}
-            <th>Model response</th>
-            <th>Judge log</th>
+            <th>Judge notes</th>
             {% else %}
-            <th>Model response</th>
             <th>Notes</th>
             {% endif %}
+            <th>Compare</th>
         </tr>
     </thead>
     <tbody>
         {% for er in page_results %}
         <tr>
-            <td style="white-space: nowrap;">
+            <td>
                 <div style="font-weight: 600;">Row {{ er.test_run_result.test_case_row.row_number }}</div>
-                <div style="font-size: 0.75rem; color: var(--muted);">{{ er.assessor_id }}</div>
+                {% if er.display_id %}
+                <span class="row-id-badge" title="{{ id_column }}: {{ er.display_id }}">{{ er.display_id }}</span>
+                {% endif %}
+                <div style="font-size: 0.72rem; color: var(--muted); margin-top: 0.15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ er.assessor_id }}</div>
             </td>
             <td>
                 {% for key, val in er.assessment.items %}
-                <div style="font-size: 0.85rem;">
+                <div style="font-size: 0.82rem; overflow-wrap: anywhere;">
                     <span style="color: var(--muted);">{{ key }}:</span>
                     {% if val == True %}<span class="pass">✓ yes</span>
                     {% elif val == False %}<span class="fail">✗ no</span>
@@ -199,54 +214,38 @@ details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
                 <span style="color: var(--muted);">—</span>
                 {% endfor %}
             </td>
-            <td style="min-width: 160px;">
+            <td>
                 {% with row=er.test_run_result.test_case_row %}
                 {% if row.expected_output_fields %}
-                <details>
-                    <summary>Expected</summary>
-                    <table style="margin-top: 0.4rem; font-size: 0.78rem; border-collapse: collapse; width: 100%;">
-                        {% for col, val in row.expected_output_fields.items %}
-                        <tr>
-                            <td style="color: var(--muted); padding: 0.15rem 0.5rem 0.15rem 0; white-space: nowrap; vertical-align: top;">{{ col }}</td>
-                            <td style="padding: 0.15rem 0; word-break: break-word;">{% if val != "" and val is not None %}{{ val }}{% else %}<span style="color:var(--muted);">—</span>{% endif %}</td>
-                        </tr>
-                        {% endfor %}
-                    </table>
-                </details>
+                <div class="text-preview">{% for col, val in row.expected_output_fields.items %}<strong>{{ col }}:</strong> {% if val != "" and val is not None %}{{ val }}{% else %}—{% endif %}{% if not forloop.last %}
+{% endif %}{% endfor %}</div>
                 {% else %}
                 <span style="color: var(--muted); font-size: 0.8rem;">—</span>
                 {% endif %}
                 {% endwith %}
             </td>
-            <td style="min-width: 180px;">
-                <details>
-                    <summary>Response</summary>
-                    <div class="log-block fmt-response">{{ er.test_run_result.raw_response }}</div>
-                </details>
+            <td>
+                <div class="text-preview text-preview-mono">{{ er.test_run_result.raw_response|default:"-" }}</div>
             </td>
-            {% if eval_run.evaluation_config.eval_type == 'ai_judge' %}
-            <td style="min-width: 220px;">
+            <td>
                 {% if er.notes %}
-                <div style="font-size: 0.8rem; color: var(--error); margin-bottom: 0.4rem;">⚠ {{ er.notes }}</div>
-                {% endif %}
-                {% if er.judge_prompt_sent %}
-                <details>
-                    <summary>Judge prompt</summary>
-                    <div class="log-block">{{ er.judge_prompt_sent }}</div>
-                </details>
-                {% endif %}
-                {% if er.raw_judge_response %}
-                <details>
-                    <summary>Judge response</summary>
-                    <div class="log-block">{{ er.raw_judge_response }}</div>
-                </details>
+                <div class="text-preview" style="color: {% if eval_run.evaluation_config.eval_type == 'ai_judge' %}var(--error){% else %}var(--muted){% endif %};">{{ er.notes }}</div>
+                {% elif eval_run.evaluation_config.eval_type == 'ai_judge' and er.raw_judge_response %}
+                <div class="text-preview text-preview-mono">{{ er.raw_judge_response }}</div>
                 {% else %}
                 <span style="color: var(--muted); font-size: 0.8rem;">—</span>
                 {% endif %}
             </td>
-            {% else %}
-            <td style="font-size: 0.85rem; color: var(--muted);">{{ er.notes|default:"—" }}</td>
-            {% endif %}
+            <td>
+                <button type="button"
+                        class="btn btn-sm btn-secondary"
+                        hx-get="{% url 'core:evaluationrun_result_inspect' eval_pk=eval_run.pk eval_result_pk=er.pk %}"
+                        hx-target="#row-inspector-body"
+                        hx-swap="innerHTML"
+                        onclick="openRowInspector()">
+                    Inspect
+                </button>
+            </td>
         </tr>
         {% endfor %}
     </tbody>
@@ -258,6 +257,8 @@ details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
 {% else %}
 <p style="color: var(--muted);">No results yet.</p>
 {% endif %}
+
+{% include "core/_row_inspector_shell.html" %}
 
 {% if eval_run.status == 'pending' or eval_run.status == 'in_progress' %}
 <script>setTimeout(() => location.reload(), 4000);</script>
