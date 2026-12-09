@@ -383,6 +383,9 @@ def compute_sens_spec_details(eval_run) -> tuple[list[dict] | None, list[dict]]:
             "row": tcr,
             "row_number": tcr.row_number,
             "status": trr.status,
+            "eval_result": er,
+            "test_run_result": trr,
+            "expected_fields": expected_fields,
             "fields": per_field,
         })
 

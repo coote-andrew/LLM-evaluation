@@ -5305,6 +5305,27 @@ class DiagnosticMetricsRedesignTests(DjangoTestCase):
         self.assertEqual(analysis_rows[1][-1], "TP")
         self.assertEqual(analysis_rows[2][-1], "TN")
 
+        # Clicking a confusion matrix bucket (TP vs TN vs FN) returns only matching rows
+        tp_resp = self.client.get(
+            f"{reverse('core:evaluationrun_sens_spec_bucket', kwargs={'pk': eval_run.pk})}?field=output_has_sepsis&bucket=TP"
+        )
+        self.assertEqual(tp_resp.status_code, 200)
+        self.assertContains(tp_resp, "note 1")
+        self.assertNotContains(tp_resp, "note 2")
+
+        tn_resp = self.client.get(
+            f"{reverse('core:evaluationrun_sens_spec_bucket', kwargs={'pk': eval_run.pk})}?field=output_has_sepsis&bucket=TN"
+        )
+        self.assertEqual(tn_resp.status_code, 200)
+        self.assertContains(tn_resp, "note 2")
+        self.assertNotContains(tn_resp, "note 1")
+
+        fn_resp = self.client.get(
+            f"{reverse('core:evaluationrun_sens_spec_bucket', kwargs={'pk': eval_run.pk})}?field=output_has_sepsis&bucket=FN"
+        )
+        self.assertEqual(fn_resp.status_code, 200)
+        self.assertContains(fn_resp, "No rows in")
+
     def test_field_match_perfect_classifier_gets_100_sens_and_100_spec(self):
         """Regression test: correct negatives must be TN, never FP."""
         run, rows = self._make_run_with_rows([

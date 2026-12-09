@@ -1,0 +1,108 @@
+<div class="inspector-hd">
+    <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+        <span class="badge" style="font-size: 0.78rem; padding: 0.22rem 0.55rem; background: {{ bucket_bg }}; color: {{ bucket_color }};">
+            {{ bucket_label }}
+        </span>
+        <strong style="font-size: 0.95rem;"><code>{{ field_name }}</code></strong>
+        <span style="font-size: 0.82rem; color: var(--muted);">
+            {{ matching_rows|length }} row{{ matching_rows|length|pluralize }}
+            {% if truncated %} (showing first {{ max_rows }}){% endif %}
+        </span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 0.5rem;">
+        {% if matching_rows %}
+        <button type="button" class="btn btn-sm btn-secondary"
+                onclick="toggleAllBucketRows(this)">Expand all</button>
+        {% endif %}
+        <button type="button" class="btn btn-sm btn-secondary" onclick="closeRowInspector()">✕ Close</button>
+    </div>
+</div>
+
+<div style="padding: 0.9rem 1rem 1.25rem; overflow-y: auto; flex: 1; min-height: 0;">
+    {% if not matching_rows %}
+    <p style="color: var(--muted); text-align: center; padding: 2rem 1rem;">
+        No rows in <strong>{{ bucket_label }}</strong> for <code>{{ field_name }}</code>.
+    </p>
+    {% else %}
+    <div style="display: flex; flex-direction: column; gap: 0.65rem;" id="ss-bucket-list">
+        {% for r in matching_rows %}
+        <details class="ss-bucket-item" style="background: rgba(0,0,0,0.18); border: 1px solid var(--border); border-radius: 7px; overflow: hidden;">
+            <summary style="cursor: pointer; list-style: none; padding: 0.6rem 0.85rem; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; font-size: 0.82rem;">
+                    <strong style="color: var(--fg);">Row #{{ r.row_number }}</strong>
+                    {% if r.row_id %}
+                    <span class="row-id-badge" style="margin-top: 0;">{{ r.row_id }}</span>
+                    {% endif %}
+                    <span style="color: var(--muted);">GT: <code style="color: var(--fg);">{{ r.raw_gt_display }}</code></span>
+                    <span style="color: var(--muted);">Model: <code style="color: var(--fg);">{{ r.raw_pred_display }}</code></span>
+                    <span class="badge" style="font-size: 0.72rem; background: {{ bucket_bg }}; color: {{ bucket_color }};">{{ r.outcome }}</span>
+                </div>
+                <div style="display: flex; align-items: center; gap: 0.45rem;" onclick="event.stopPropagation();">
+                    <a href="{% url 'core:testcaseversion_data' pk=version.pk %}?row={{ r.row_number }}"
+                       target="_blank" rel="noopener"
+                       class="btn btn-sm btn-secondary"
+                       style="font-size: 0.73rem; padding: 0.18rem 0.5rem;">
+                        Edit in Dataset ↗
+                    </a>
+                    <button type="button"
+                            class="btn btn-sm btn-secondary"
+                            style="font-size: 0.73rem; padding: 0.18rem 0.5rem;"
+                            hx-get="{% url 'core:evaluationrun_result_inspect' eval_pk=eval_run.pk eval_result_pk=r.eval_result_pk %}"
+                            hx-target="#row-inspector-body"
+                            hx-swap="innerHTML">
+                        Side-by-side
+                    </button>
+                </div>
+            </summary>
+
+            <div style="border-top: 1px solid var(--border); padding: 0.85rem; display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem;">
+                <div style="min-width: 0;">
+                    <div class="inspector-section-label">Original Input Data</div>
+                    {% for col_name, col_val in r.input_items %}
+                    <div class="inspector-field">
+                        <div class="inspector-field-hd"><code>{{ col_name }}</code></div>
+                        <div class="inspector-text-box">{{ col_val|default:"(empty)" }}</div>
+                    </div>
+                    {% empty %}
+                    <p style="color: var(--muted); font-size: 0.8rem;">No input fields.</p>
+                    {% endfor %}
+
+                    {% if r.expected_items %}
+                    <div class="inspector-section-label" style="margin-top: 0.9rem;">Expected Output Columns (Ground Truth)</div>
+                    {% for col_name, col_val in r.expected_items %}
+                    <div class="inspector-field">
+                        <div class="inspector-field-hd">
+                            <code>{{ col_name }}</code>
+                            {% if col_name == expected_column %}
+                            <span style="font-size: 0.7rem; color: var(--accent);">ground truth</span>
+                            {% endif %}
+                        </div>
+                        <div class="inspector-text-box">{{ col_val|default:"(empty)" }}</div>
+                    </div>
+                    {% endfor %}
+                    {% endif %}
+                </div>
+
+                <div style="min-width: 0;">
+                    <div class="inspector-section-label">Model Response ({{ r.status }})</div>
+                    {% if r.error_message %}
+                    <div class="inspector-text-box" style="border-color: rgba(248,81,73,0.4); color: var(--error); margin-bottom: 0.75rem;">{{ r.error_message }}</div>
+                    {% endif %}
+                    <div class="inspector-text-box inspector-mono">{{ r.raw_response|default:"(no response)" }}</div>
+                </div>
+            </div>
+        </details>
+        {% endfor %}
+    </div>
+    {% endif %}
+</div>
+
+<script>
+function toggleAllBucketRows(btn) {
+    var items = document.querySelectorAll('#ss-bucket-list details.ss-bucket-item');
+    if (!items.length) return;
+    var shouldOpen = Array.from(items).some(function (d) { return !d.open; });
+    items.forEach(function (d) { d.open = shouldOpen; });
+    btn.textContent = shouldOpen ? 'Collapse all' : 'Expand all';
+}
+</script>

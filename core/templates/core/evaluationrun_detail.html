@@ -19,6 +19,8 @@ details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
 .cm-tn { background: rgba(63,185,80,0.08); color: var(--fg); font-weight: 600; }
 .cm-fp { background: rgba(248,81,73,0.14); color: #f85149; font-weight: 600; }
 .cm-fn { background: rgba(248,81,73,0.10); color: #f85149; font-weight: 600; }
+.cm-clickable { cursor: pointer; transition: filter 0.12s ease; }
+.cm-clickable:hover { filter: brightness(1.22); outline: 1px solid currentColor; outline-offset: -1px; }
 .ss-metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.75rem; margin-bottom: 0.85rem; }
 .ss-metric-box { background: rgba(0,0,0,0.16); border: 1px solid var(--border); border-radius: 6px; padding: 0.65rem 0.85rem; }
 </style>
@@ -160,22 +162,48 @@ details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; }
             <tbody>
                 <tr>
                     <th class="cm-row-hdr">Model Predicted +</th>
-                    <td class="cm-tp">TP: {{ s.tp }}</td>
-                    <td class="cm-fp">FP: {{ s.fp }} <span style="font-weight: 400; font-size: 0.73rem;">(false alarm)</span></td>
+                    <td class="cm-tp cm-clickable"
+                        title="Click to inspect True Positive rows"
+                        hx-get="{% url 'core:evaluationrun_sens_spec_bucket' pk=eval_run.pk %}?field={{ s.name|urlencode }}&bucket=TP"
+                        hx-target="#row-inspector-body"
+                        hx-swap="innerHTML"
+                        onclick="openRowInspector()">TP: {{ s.tp }}</td>
+                    <td class="cm-fp cm-clickable"
+                        title="Click to inspect False Positive rows"
+                        hx-get="{% url 'core:evaluationrun_sens_spec_bucket' pk=eval_run.pk %}?field={{ s.name|urlencode }}&bucket=FP"
+                        hx-target="#row-inspector-body"
+                        hx-swap="innerHTML"
+                        onclick="openRowInspector()">FP: {{ s.fp }} <span style="font-weight: 400; font-size: 0.73rem;">(false alarm)</span></td>
                 </tr>
                 <tr>
                     <th class="cm-row-hdr">Model Predicted −</th>
-                    <td class="cm-fn">FN: {{ s.fn }} <span style="font-weight: 400; font-size: 0.73rem;">(missed)</span></td>
-                    <td class="cm-tn">TN: {{ s.tn }}</td>
+                    <td class="cm-fn cm-clickable"
+                        title="Click to inspect False Negative rows"
+                        hx-get="{% url 'core:evaluationrun_sens_spec_bucket' pk=eval_run.pk %}?field={{ s.name|urlencode }}&bucket=FN"
+                        hx-target="#row-inspector-body"
+                        hx-swap="innerHTML"
+                        onclick="openRowInspector()">FN: {{ s.fn }} <span style="font-weight: 400; font-size: 0.73rem;">(missed)</span></td>
+                    <td class="cm-tn cm-clickable"
+                        title="Click to inspect True Negative rows"
+                        hx-get="{% url 'core:evaluationrun_sens_spec_bucket' pk=eval_run.pk %}?field={{ s.name|urlencode }}&bucket=TN"
+                        hx-target="#row-inspector-body"
+                        hx-swap="innerHTML"
+                        onclick="openRowInspector()">TN: {{ s.tn }}</td>
                 </tr>
             </tbody>
         </table>
 
         {% if s.excluded_total > 0 %}
-        <div style="margin-top: 0.7rem; padding: 0.45rem 0.7rem; background: rgba(227,179,65,0.1); border: 1px solid rgba(227,179,65,0.3); border-radius: 6px; font-size: 0.78rem; color: #e3b341;">
+        <div class="cm-clickable"
+             title="Click to inspect excluded rows"
+             hx-get="{% url 'core:evaluationrun_sens_spec_bucket' pk=eval_run.pk %}?field={{ s.name|urlencode }}&bucket=EXCLUDED"
+             hx-target="#row-inspector-body"
+             hx-swap="innerHTML"
+             onclick="openRowInspector()"
+             style="margin-top: 0.7rem; padding: 0.45rem 0.7rem; background: rgba(227,179,65,0.1); border: 1px solid rgba(227,179,65,0.3); border-radius: 6px; font-size: 0.78rem; color: #e3b341;">
             Based on {{ s.classified_total }} classified rows ({{ s.excluded_total }} excluded:
             {{ s.excluded_ground_truth }} blank/unrecognised ground truth,
-            {{ s.excluded_prediction }} unparseable/non-binary model outputs).
+            {{ s.excluded_prediction }} unparseable/non-binary model outputs) — <u>view excluded rows</u>.
         </div>
         {% endif %}
 

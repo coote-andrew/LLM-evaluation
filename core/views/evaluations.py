@@ -36,6 +36,7 @@ from core.models import (
 )
 from core.services.diagnostic_metrics import (
     compute_sens_spec,
+    compute_sens_spec_details,
     get_sens_spec_checks as _get_sens_spec_checks,
     validate_sens_spec_criteria,
 )
@@ -748,6 +749,113 @@ class EvaluationRunDetailView(LoginRequiredMixin, DetailView):
         ctx["is_paginated"] = paginator.num_pages > 1
         ctx["page_size"] = page_size
         return ctx
+
+
+class EvaluationSensSpecBucketView(LoginRequiredMixin, View):
+    """HTMX partial: modal listing rows in a confusion matrix bucket (TP/FP/FN/TN/EXCLUDED)."""
+
+    BUCKET_META = {
+        "TP": ("True Positives (TP)", "rgba(63,185,80,0.16)", "#3fb950"),
+        "FP": ("False Positives (FP — False Alarms)", "rgba(248,81,73,0.16)", "#f85149"),
+        "FN": ("False Negatives (FN — Missed)", "rgba(227,179,65,0.18)", "#e3b341"),
+        "TN": ("True Negatives (TN)", "rgba(63,185,80,0.12)", "#3fb950"),
+        "EXCLUDED": ("Excluded Rows", "rgba(227,179,65,0.16)", "#e3b341"),
+    }
+    MAX_ROWS = 200
+
+    def get(self, request, pk):
+        eval_run = get_object_or_404(
+            visible_evaluation_runs(request.user).select_related(
+                "evaluation_config",
+                "test_run__test_case_version__test_case",
+            ),
+            pk=pk,
+        )
+        field_name = (request.GET.get("field") or "").strip()
+        bucket = (request.GET.get("bucket") or "").strip().upper()
+        if bucket not in self.BUCKET_META:
+            bucket = "FN"
+
+        summary, row_details = compute_sens_spec_details(eval_run)
+        expected_column = ""
+        if summary:
+            for item in summary:
+                if item["name"] == field_name:
+                    expected_column = item["expected_output_column"]
+                    break
+            if not field_name and summary:
+                field_name = summary[0]["name"]
+                expected_column = summary[0]["expected_output_column"]
+
+        version = eval_run.test_run.test_case_version
+        id_column = (version.id_column or version.test_case.default_id_column or "").strip()
+        input_cols = list(version.input_columns or [])
+        output_cols = list(version.output_columns or [])
+
+        matching = []
+        for item in row_details:
+            finfo = item["fields"].get(field_name)
+            if not finfo:
+                continue
+            outcome = finfo["outcome"]
+            is_match = (
+                outcome.startswith("Excluded")
+                if bucket == "EXCLUDED"
+                else outcome == bucket
+            )
+            if not is_match:
+                continue
+
+            row_obj = item["row"]
+            trr = item["test_run_result"]
+            er = item["eval_result"]
+            in_fields = row_obj.input_fields or {}
+            exp_fields = item["expected_fields"] or {}
+
+            ordered_inputs = [
+                (col, in_fields.get(col, ""))
+                for col in (input_cols or list(in_fields.keys()))
+            ]
+            ordered_expected = [
+                (col, exp_fields.get(col, ""))
+                for col in (output_cols or list(exp_fields.keys()))
+            ]
+
+            raw_gt = finfo["raw_gt"]
+            raw_pred = finfo["raw_pred"]
+            matching.append({
+                "row_number": item["row_number"],
+                "row_id": row_obj.get_display_id(id_column) if id_column else "",
+                "eval_result_pk": er.pk,
+                "status": item["status"],
+                "outcome": outcome,
+                "raw_gt_display": "(blank)" if raw_gt is None or str(raw_gt).strip() == "" else str(raw_gt),
+                "raw_pred_display": "(blank)" if raw_pred is None or str(raw_pred).strip() == "" else str(raw_pred),
+                "input_items": ordered_inputs,
+                "expected_items": ordered_expected,
+                "raw_response": trr.raw_response or "",
+                "error_message": trr.error_message or "",
+            })
+
+        truncated = len(matching) > self.MAX_ROWS
+        bucket_label, bucket_bg, bucket_color = self.BUCKET_META[bucket]
+        return render(
+            request,
+            "core/_sens_spec_bucket_modal.html",
+            {
+                "eval_run": eval_run,
+                "version": version,
+                "field_name": field_name,
+                "expected_column": expected_column,
+                "bucket": bucket,
+                "bucket_label": bucket_label,
+                "bucket_bg": bucket_bg,
+                "bucket_color": bucket_color,
+                "matching_rows": matching[: self.MAX_ROWS],
+                "truncated": truncated,
+                "max_rows": self.MAX_ROWS,
+            },
+        )
 
 
 class EvaluationResultInspectView(LoginRequiredMixin, View):
