@@ -1,0 +1,78 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>Shared Evaluation Unavailable | Cicada</title>
+    <link rel="icon" type="image/x-icon" href="{% static 'core/favicon.ico' %}">
+    <style>
+        :root {
+            --bg: #0b1017;
+            --surface: #151d2a;
+            --border: #2a364a;
+            --text: #e7edf5;
+            --muted: #8b97a8;
+        }
+        * { box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 1.5rem;
+            font-size: 13px;
+        }
+        .card {
+            max-width: 460px;
+            width: 100%;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 1.75rem 2rem;
+            text-align: center;
+        }
+        .brand {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.55rem;
+            margin-bottom: 1rem;
+        }
+        .brand img { height: 28px; width: auto; }
+        .brand span { font-size: 14px; font-weight: 700; }
+        h1 { margin: 0 0 0.5rem; font-size: 1.2rem; }
+        p { margin: 0; color: var(--muted); line-height: 1.5; }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <div class="brand">
+            <img src="{% static 'core/logo-dark.svg' %}" alt="Cicada">
+            <span>Cicada</span>
+        </div>
+        {% if reason == "expired" %}
+        <h1>This shared link has expired</h1>
+        <p>
+            This de-identified evaluation summary link expired on
+            <strong>{{ expired_at|date:"d M Y" }}</strong> (UTC).
+            Please ask the evaluation owner to generate a new share link if you still need access.
+        </p>
+        {% elif reason == "revoked" %}
+        <h1>This shared link is no longer active</h1>
+        <p>
+            Access to this shared evaluation summary has been revoked by the team.
+        </p>
+        {% else %}
+        <h1>Shared evaluation not found</h1>
+        <p>
+            This link is invalid or does not exist. Please check the URL or request a new link from the team.
+        </p>
+        {% endif %}
+    </div>
+</body>
+</html>

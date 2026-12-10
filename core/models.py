@@ -4,11 +4,14 @@ Cicada - Core models.
 Data model per proposal.md section 4.
 """
 
+import calendar
+import secrets
 import uuid
 from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from encrypted_model_fields.fields import EncryptedCharField
 
@@ -1025,6 +1028,71 @@ class EvaluationRun(models.Model):
     @property
     def completed_count(self):
         return self.results.count()
+
+
+def _generate_share_token() -> str:
+    """Return a cryptographically random URL-safe token for shared evaluation links."""
+    return secrets.token_urlsafe(32)
+
+
+def add_months(dt, months: int = 2):
+    """Add calendar months to a datetime, clamping day to the target month's length."""
+    month_index = dt.month - 1 + months
+    year = dt.year + month_index // 12
+    month = month_index % 12 + 1
+    day = min(dt.day, calendar.monthrange(year, month)[1])
+    return dt.replace(year=year, month=month, day=day)
+
+
+def default_share_link_expiry():
+    """Return the default expiry timestamp (2 calendar months from now)."""
+    return add_months(timezone.now(), 2)
+
+
+class EvaluationShareLink(models.Model):
+    """Time-limited, unauthenticated share link for a de-identified evaluation summary."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    evaluation_run = models.ForeignKey(
+        EvaluationRun,
+        on_delete=models.CASCADE,
+        related_name='share_links',
+    )
+    token = models.CharField(
+        max_length=64,
+        unique=True,
+        db_index=True,
+        default=_generate_share_token,
+        editable=False,
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='created_eval_share_links',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(default=default_share_link_expiry)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"Share link for Eval {str(self.evaluation_run_id)[:8]} (expires {self.expires_at:%Y-%m-%d})"
+
+    @property
+    def is_revoked(self) -> bool:
+        return self.revoked_at is not None
+
+    @property
+    def is_expired(self) -> bool:
+        return timezone.now() >= self.expires_at
+
+    @property
+    def is_active(self) -> bool:
+        return not self.is_revoked and not self.is_expired
 
 
 class AssessorType(models.TextChoices):

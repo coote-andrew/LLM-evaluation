@@ -76,7 +76,10 @@ from core.views.evaluations import (
     EvaluationRunDetailView,
     EvaluationRunListView,
     EvaluationSensSpecBucketView,
+    EvaluationShareLinkCreateView,
+    EvaluationShareLinkRevokeView,
     HumanReviewView,
+    SharedEvaluationDetailView,
 )
 from core.views.help import HelpArticleView, HelpIndexView
 
@@ -203,6 +206,9 @@ urlpatterns = [
     path("evaluations/<uuid:pk>/export/", ExportEvaluationRunView.as_view(), name="evaluationrun_export"),
     path("evaluations/<uuid:pk>/export-sens-spec/", ExportSensSpecView.as_view(), name="evaluationrun_export_sens_spec"),
     path("evaluations/<uuid:pk>/sens-spec-bucket/", EvaluationSensSpecBucketView.as_view(), name="evaluationrun_sens_spec_bucket"),
+    path("evaluations/<uuid:pk>/share/", EvaluationShareLinkCreateView.as_view(), name="evaluationrun_share_create"),
+    path("evaluations/<uuid:pk>/share/revoke/", EvaluationShareLinkRevokeView.as_view(), name="evaluationrun_share_revoke"),
+    path("shared/evaluations/<str:token>/", SharedEvaluationDetailView.as_view(), name="evaluationrun_shared_detail"),
     path("evaluations/<uuid:eval_run_id>/review/", HumanReviewView.as_view(), name="human_review"),
     path("agents/", AgentRegistryView.as_view(), name="agent_registry"),
     path(

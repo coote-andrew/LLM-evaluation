@@ -1,0 +1,782 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>Evaluation Summary — {{ eval_run.evaluation_config.name }} | Cicada</title>
+    <link rel="icon" type="image/x-icon" href="{% static 'core/favicon.ico' %}">
+    <style>
+        :root {
+            --bg: #0b1017;
+            --surface: #151d2a;
+            --surface-alt: rgba(0, 0, 0, 0.18);
+            --border: #2a364a;
+            --text: #e7edf5;
+            --muted: #8b97a8;
+            --accent: #7cc4ff;
+            --accent-hover: #a8d8ff;
+            --success: #3fb950;
+            --warning: #e3b341;
+            --error: #f85149;
+            --code-bg: #0d1117;
+            --cm-hdr-bg: rgba(0, 0, 0, 0.24);
+            --cm-tp-bg: rgba(63, 185, 80, 0.16);
+            --cm-tp-fg: #3fb950;
+            --cm-tn-bg: rgba(63, 185, 80, 0.09);
+            --cm-tn-fg: #e7edf5;
+            --cm-fp-bg: rgba(248, 81, 73, 0.16);
+            --cm-fp-fg: #f85149;
+            --cm-fn-bg: rgba(248, 81, 73, 0.11);
+            --cm-fn-fg: #f85149;
+            --tag-bg: rgba(124, 196, 255, 0.12);
+            --tag-fg: #7cc4ff;
+            --excl-bg: rgba(227, 179, 65, 0.1);
+            --excl-border: rgba(227, 179, 65, 0.3);
+            --excl-fg: #e3b341;
+        }
+
+        body.print-mode {
+            --bg: #f6f8fa;
+            --surface: #ffffff;
+            --surface-alt: #f8fafc;
+            --border: #d0d7de;
+            --text: #111827;
+            --muted: #4b5563;
+            --accent: #0969da;
+            --accent-hover: #0550ae;
+            --success: #15803d;
+            --warning: #b45309;
+            --error: #b91c1c;
+            --code-bg: #f6f8fa;
+            --cm-hdr-bg: #f1f5f9;
+            --cm-tp-bg: #dcfce7;
+            --cm-tp-fg: #166534;
+            --cm-tn-bg: #f0fdf4;
+            --cm-tn-fg: #14532d;
+            --cm-fp-bg: #fee2e2;
+            --cm-fp-fg: #991b1b;
+            --cm-fn-bg: #fef3c7;
+            --cm-fn-fg: #92400e;
+            --tag-bg: #eef2ff;
+            --tag-fg: #1d4ed8;
+            --excl-bg: #fffbeb;
+            --excl-border: #f59e0b;
+            --excl-fg: #92400e;
+        }
+
+        * { box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            margin: 0;
+            min-height: 100vh;
+            line-height: 1.48;
+            font-size: 13px;
+        }
+
+        .topbar {
+            background: var(--surface);
+            border-bottom: 1px solid var(--border);
+            padding: 0.65rem 1.25rem;
+        }
+        .topbar-inner {
+            max-width: 1120px;
+            margin: 0 auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 1rem;
+            flex-wrap: wrap;
+        }
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 0.65rem;
+        }
+        .brand-logo { height: 28px; width: auto; }
+        .logo-light { display: none; }
+        body.print-mode .logo-dark { display: none; }
+        body.print-mode .logo-light { display: inline-block; }
+        .brand-title { font-size: 14px; font-weight: 700; letter-spacing: 0.02em; }
+        .brand-subtitle {
+            font-size: 11px;
+            color: var(--muted);
+            padding-left: 0.65rem;
+            border-left: 1px solid var(--border);
+        }
+
+        .toolbar-actions {
+            display: flex;
+            align-items: center;
+            gap: 0.55rem;
+            flex-wrap: wrap;
+        }
+        .expiry-pill {
+            font-size: 11px;
+            color: var(--muted);
+            background: var(--surface-alt);
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            padding: 0.25rem 0.65rem;
+        }
+        .expiry-pill strong { color: var(--text); }
+
+        .btn {
+            display: inline-block;
+            padding: 0.35rem 0.75rem;
+            background: var(--accent);
+            color: #ffffff;
+            border: 1px solid transparent;
+            border-radius: 5px;
+            cursor: pointer;
+            text-decoration: none;
+            font-size: 12px;
+            font-weight: 600;
+            font-family: inherit;
+        }
+        body:not(.print-mode) .btn { color: #0b1017; }
+        .btn:hover { background: var(--accent-hover); }
+        .btn-secondary {
+            background: transparent;
+            color: var(--accent) !important;
+            border: 1px solid var(--border);
+            font-weight: 500;
+        }
+        .btn-secondary:hover {
+            background: var(--tag-bg);
+            border-color: var(--accent);
+        }
+
+        .page {
+            max-width: 1120px;
+            margin: 0 auto;
+            padding: 1.5rem 1.25rem 2.5rem;
+        }
+
+        .report-header {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 1rem;
+            flex-wrap: wrap;
+            margin-bottom: 1.25rem;
+        }
+        .report-header h1 {
+            margin: 0 0 0.35rem;
+            font-size: 1.45rem;
+            line-height: 1.25;
+        }
+        .report-meta-line {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            flex-wrap: wrap;
+            font-size: 0.82rem;
+            color: var(--muted);
+        }
+
+        .badge {
+            display: inline-block;
+            padding: 0.15rem 0.45rem;
+            font-size: 10px;
+            border-radius: 3px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }
+        .badge-completed { background: rgba(63, 185, 80, 0.2); color: var(--success); }
+        .badge-pending, .badge-cancelled { background: rgba(110, 118, 129, 0.25); color: var(--muted); }
+        .badge-in_progress { background: rgba(31, 111, 235, 0.2); color: var(--accent); }
+        .badge-failed { background: rgba(248, 81, 73, 0.2); color: var(--error); }
+        .badge-gold { background: rgba(227, 179, 65, 0.22); color: var(--warning); }
+        .badge-deid { background: var(--tag-bg); color: var(--tag-fg); }
+
+        .meta-cards {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+            gap: 0.85rem;
+            margin-bottom: 1.5rem;
+        }
+        .meta-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 0.85rem 1rem;
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+        .meta-card .label {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--muted);
+            margin-bottom: 0.25rem;
+        }
+        .meta-card .value {
+            font-weight: 600;
+            font-size: 0.98rem;
+            word-break: break-word;
+        }
+        .meta-card .sub {
+            color: var(--muted);
+            font-size: 0.78rem;
+            margin-top: 0.2rem;
+        }
+        .score-high { color: var(--success); }
+        .score-mid { color: var(--warning); }
+        .score-low { color: var(--error); }
+        .border-high { border-color: var(--success); }
+        .border-mid { border-color: var(--warning); }
+        .border-low { border-color: var(--error); }
+
+        .section-heading {
+            font-size: 0.82rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--muted);
+            margin: 0 0 0.75rem;
+        }
+
+        .per-field-grid {
+            display: flex;
+            gap: 0.85rem;
+            flex-wrap: wrap;
+            margin-bottom: 1.5rem;
+        }
+        .per-field-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 0.75rem 1.15rem;
+            min-width: 145px;
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+
+        .ss-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 1rem 1.25rem;
+            margin-bottom: 1rem;
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+        .ss-card-header {
+            display: flex;
+            align-items: baseline;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+            font-size: 0.82rem;
+            color: var(--muted);
+            margin-bottom: 0.8rem;
+        }
+        .ss-card-header strong.ss-name {
+            color: var(--text);
+            font-size: 0.96rem;
+        }
+        .ss-metric-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 0.75rem;
+            margin-bottom: 0.9rem;
+        }
+        @media (max-width: 780px) {
+            .ss-metric-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
+        .ss-metric-box {
+            background: var(--surface-alt);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 0.65rem 0.85rem;
+        }
+        .ss-metric-label {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--muted);
+            margin-bottom: 0.2rem;
+        }
+        .ss-metric-value {
+            font-size: 1.4rem;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+        }
+        .ss-metric-dec {
+            font-size: 0.78rem;
+            font-weight: 400;
+            color: var(--muted);
+        }
+        .ss-metric-summary {
+            font-size: 0.75rem;
+            color: var(--muted);
+            margin-top: 0.2rem;
+        }
+
+        .cm-table {
+            border-collapse: collapse;
+            font-size: 0.84rem;
+            margin-top: 0.35rem;
+            width: auto;
+            min-width: 380px;
+            max-width: 100%;
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+        .cm-table th, .cm-table td {
+            border: 1px solid var(--border);
+            padding: 0.5rem 0.9rem;
+            text-align: center;
+        }
+        .cm-table th {
+            background: var(--cm-hdr-bg);
+            color: var(--muted);
+            font-weight: 600;
+            font-size: 0.75rem;
+        }
+        .cm-table th.cm-row-hdr { text-align: left; }
+        .cm-tp { background: var(--cm-tp-bg); color: var(--cm-tp-fg); font-weight: 600; }
+        .cm-tn { background: var(--cm-tn-bg); color: var(--cm-tn-fg); font-weight: 600; }
+        .cm-fp { background: var(--cm-fp-bg); color: var(--cm-fp-fg); font-weight: 600; }
+        .cm-fn { background: var(--cm-fn-bg); color: var(--cm-fn-fg); font-weight: 600; }
+        .cm-sub { font-weight: 400; font-size: 0.73rem; }
+
+        .excluded-note {
+            margin-top: 0.75rem;
+            padding: 0.45rem 0.75rem;
+            background: var(--excl-bg);
+            border: 1px solid var(--excl-border);
+            border-radius: 6px;
+            font-size: 0.78rem;
+            color: var(--excl-fg);
+        }
+
+        .bottom-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 1rem 1.25rem;
+            margin-top: 1.25rem;
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+        .bottom-card-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+            margin-bottom: 0.65rem;
+        }
+        .prompt-details summary {
+            cursor: pointer;
+            color: var(--accent);
+            font-weight: 600;
+            font-size: 0.85rem;
+            user-select: none;
+        }
+        .prompt-pre {
+            margin: 0.65rem 0 0;
+            background: var(--code-bg);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 0.85rem 1rem;
+            font-family: Consolas, "Cascadia Code", monospace;
+            font-size: 0.78rem;
+            line-height: 1.5;
+            white-space: pre-wrap;
+            word-break: break-word;
+            color: var(--text);
+        }
+
+        .col-group {
+            margin-bottom: 0.75rem;
+        }
+        .col-group:last-child { margin-bottom: 0; }
+        .col-group-label {
+            font-size: 0.72rem;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--muted);
+            margin-bottom: 0.35rem;
+        }
+        .col-pills {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.4rem;
+        }
+        .col-pill {
+            font-family: Consolas, "Cascadia Code", monospace;
+            font-size: 0.76rem;
+            color: var(--tag-fg);
+            background: var(--tag-bg);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 0.15rem 0.5rem;
+        }
+
+        code {
+            font-family: Consolas, "Cascadia Code", monospace;
+            font-size: 0.85em;
+        }
+
+        .report-footer {
+            margin-top: 2rem;
+            padding-top: 0.9rem;
+            border-top: 1px solid var(--border);
+            display: flex;
+            justify-content: space-between;
+            gap: 1rem;
+            flex-wrap: wrap;
+            font-size: 0.75rem;
+            color: var(--muted);
+        }
+
+        @page {
+            size: A4;
+            margin: 14mm;
+        }
+
+        @media print {
+            :root, body {
+                --bg: #ffffff !important;
+                --surface: #ffffff !important;
+                --surface-alt: #f8fafc !important;
+                --border: #cbd5e1 !important;
+                --text: #111827 !important;
+                --muted: #4b5563 !important;
+                --accent: #0969da !important;
+                --success: #15803d !important;
+                --warning: #b45309 !important;
+                --error: #b91c1c !important;
+                --code-bg: #f8fafc !important;
+                --cm-hdr-bg: #f1f5f9 !important;
+                --cm-tp-bg: #dcfce7 !important;
+                --cm-tp-fg: #166534 !important;
+                --cm-tn-bg: #f0fdf4 !important;
+                --cm-tn-fg: #14532d !important;
+                --cm-fp-bg: #fee2e2 !important;
+                --cm-fp-fg: #991b1b !important;
+                --cm-fn-bg: #fef3c7 !important;
+                --cm-fn-fg: #92400e !important;
+                --tag-bg: #eff6ff !important;
+                --tag-fg: #1d4ed8 !important;
+                --excl-bg: #fffbeb !important;
+                --excl-border: #d97706 !important;
+                --excl-fg: #92400e !important;
+                background: #ffffff !important;
+                color: #111827 !important;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+            .no-print { display: none !important; }
+            .logo-dark { display: none !important; }
+            .logo-light { display: inline-block !important; }
+            .topbar {
+                border-bottom: 2px solid #cbd5e1;
+                padding: 0 0 0.6rem;
+                margin-bottom: 0.85rem;
+            }
+            .page {
+                max-width: none;
+                padding: 0;
+            }
+            .ss-metric-grid {
+                grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+            }
+            .bottom-card {
+                break-inside: auto;
+                page-break-inside: auto;
+            }
+            .prompt-pre {
+                font-size: 0.72rem;
+            }
+        }
+    </style>
+</head>
+<body class="{% if is_print_mode %}print-mode{% endif %}">
+    <header class="topbar">
+        <div class="topbar-inner">
+            <div class="brand">
+                <img src="{% static 'core/logo-dark.svg' %}" alt="Cicada" class="brand-logo logo-dark">
+                <img src="{% static 'core/logo-light.svg' %}" alt="Cicada" class="brand-logo logo-light">
+                <span class="brand-title">Cicada</span>
+                <span class="brand-subtitle">De-identified Evaluation Summary</span>
+            </div>
+            <div class="toolbar-actions no-print">
+                <span class="expiry-pill">Expires <strong>{{ share_link.expires_at|date:"d M Y" }}</strong> (UTC)</span>
+                {% if is_print_mode %}
+                <a href="{% url 'core:evaluationrun_shared_detail' token=share_link.token %}" class="btn btn-secondary">Dark view</a>
+                {% else %}
+                <a href="{% url 'core:evaluationrun_shared_detail' token=share_link.token %}?print=1" class="btn btn-secondary">Printable view</a>
+                {% endif %}
+                <button type="button" class="btn" onclick="window.print()">Print / Save as PDF</button>
+            </div>
+        </div>
+    </header>
+
+    <main class="page">
+        <div class="report-header">
+            <div>
+                <h1>{{ eval_run.evaluation_config.name }}</h1>
+                <div class="report-meta-line">
+                    <span class="badge badge-{{ eval_run.status }}">{{ eval_run.get_status_display }}</span>
+                    {% if eval_run.is_gold_standard %}<span class="badge badge-gold">Gold standard</span>{% endif %}
+                    <span class="badge badge-deid">De-identified</span>
+                    <span>Eval config v{{ eval_run.evaluation_config.version_number }} · {{ eval_run.evaluation_config.get_eval_type_display }}</span>
+                    <span>· Link expires {{ share_link.expires_at|date:"d M Y" }} (UTC)</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="meta-cards">
+            {% if accuracy %}
+            <div class="meta-card {% if accuracy.pct >= 80 %}border-high{% elif accuracy.pct >= 50 %}border-mid{% else %}border-low{% endif %}">
+                <div class="label">{% if accuracy.is_partial_score %}Overall score{% else %}Overall accuracy{% endif %}</div>
+                <div class="value {% if accuracy.pct >= 80 %}score-high{% elif accuracy.pct >= 50 %}score-mid{% else %}score-low{% endif %}" style="font-size: 1.6rem;">
+                    {{ accuracy.pct }}%
+                </div>
+                <div class="sub">
+                    {% if accuracy.is_partial_score %}
+                    Average across {{ accuracy.total }} rows
+                    {% else %}
+                    {{ accuracy.correct }} / {{ accuracy.total }} correct
+                    {% endif %}
+                </div>
+            </div>
+            {% endif %}
+
+            <div class="meta-card">
+                <div class="label">Prompt</div>
+                <div class="value">{{ prompt_template.name }}</div>
+                <div class="sub">Version {{ prompt_template.version_number }} · {{ prompt_template.get_response_format_display }}</div>
+            </div>
+
+            <div class="meta-card">
+                <div class="label">Model</div>
+                <div class="value">{{ model_name }}</div>
+            </div>
+
+            <div class="meta-card">
+                <div class="label">Rows assessed</div>
+                <div class="value">{{ results_count }}</div>
+                {% if eval_run.completed_at %}
+                <div class="sub">Completed {{ eval_run.completed_at|date:"d M Y H:i" }} UTC</div>
+                {% endif %}
+            </div>
+        </div>
+
+        {% if accuracy and accuracy.per_field|length > 1 %}
+        <section style="margin-bottom: 1.5rem;">
+            <h2 class="section-heading">{% if accuracy.is_partial_score %}Per-field score{% else %}Per-field accuracy{% endif %}</h2>
+            <div class="per-field-grid">
+                {% for f in accuracy.per_field %}
+                <div class="per-field-card">
+                    <div style="font-size: 0.8rem; color: var(--muted);">{{ f.name }}</div>
+                    <div class="{% if f.pct >= 80 %}score-high{% elif f.pct >= 50 %}score-mid{% else %}score-low{% endif %}" style="font-size: 1.3rem; font-weight: 700;">
+                        {{ f.pct }}%
+                    </div>
+                    <div style="font-size: 0.75rem; color: var(--muted);">
+                        {% if accuracy.is_partial_score %}Average across {{ accuracy.total }} rows{% else %}{{ f.correct }} / {{ accuracy.total }}{% endif %}
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        </section>
+        {% endif %}
+
+        {% if sens_spec %}
+        <section style="margin-bottom: 1.5rem;">
+            <h2 class="section-heading">Diagnostic Accuracy (Sensitivity / Specificity)</h2>
+            {% for s in sens_spec %}
+            <div class="ss-card">
+                <div class="ss-card-header">
+                    <strong class="ss-name">{{ s.name }}</strong>
+                    <span>← ground truth: <code>{{ s.expected_output_column }}</code></span>
+                    <span>Classified: <strong>{{ s.classified_total }}</strong> rows</span>
+                    {% if s.prevalence_pct is not None %}
+                    <span>Prevalence: <strong>{{ s.prevalence_pct }}%</strong></span>
+                    {% endif %}
+                </div>
+
+                <div class="ss-metric-grid">
+                    <div class="ss-metric-box">
+                        <div class="ss-metric-label">Sensitivity</div>
+                        <div class="ss-metric-value {% if s.sensitivity is not None %}{% if s.sensitivity >= 0.8 %}score-high{% elif s.sensitivity >= 0.5 %}score-mid{% else %}score-low{% endif %}{% endif %}">
+                            {% if s.sensitivity_pct is not None %}{{ s.sensitivity_pct }}%{% else %}—{% endif %}
+                            {% if s.sensitivity is not None %}<span class="ss-metric-dec">({{ s.sensitivity }})</span>{% endif %}
+                        </div>
+                        <div class="ss-metric-summary">{{ s.plain_summary.sensitivity }}</div>
+                    </div>
+
+                    <div class="ss-metric-box">
+                        <div class="ss-metric-label">Specificity</div>
+                        <div class="ss-metric-value {% if s.specificity is not None %}{% if s.specificity >= 0.8 %}score-high{% elif s.specificity >= 0.5 %}score-mid{% else %}score-low{% endif %}{% endif %}">
+                            {% if s.specificity_pct is not None %}{{ s.specificity_pct }}%{% else %}—{% endif %}
+                            {% if s.specificity is not None %}<span class="ss-metric-dec">({{ s.specificity }})</span>{% endif %}
+                        </div>
+                        <div class="ss-metric-summary">{{ s.plain_summary.specificity }}</div>
+                    </div>
+
+                    <div class="ss-metric-box">
+                        <div class="ss-metric-label">PPV</div>
+                        <div class="ss-metric-value {% if s.ppv is not None %}{% if s.ppv >= 0.8 %}score-high{% elif s.ppv >= 0.5 %}score-mid{% else %}score-low{% endif %}{% endif %}">
+                            {% if s.ppv_pct is not None %}{{ s.ppv_pct }}%{% else %}—{% endif %}
+                            {% if s.ppv is not None %}<span class="ss-metric-dec">({{ s.ppv }})</span>{% endif %}
+                        </div>
+                        <div class="ss-metric-summary">{{ s.plain_summary.ppv }}</div>
+                    </div>
+
+                    <div class="ss-metric-box">
+                        <div class="ss-metric-label">NPV</div>
+                        <div class="ss-metric-value {% if s.npv is not None %}{% if s.npv >= 0.8 %}score-high{% elif s.npv >= 0.5 %}score-mid{% else %}score-low{% endif %}{% endif %}">
+                            {% if s.npv_pct is not None %}{{ s.npv_pct }}%{% else %}—{% endif %}
+                            {% if s.npv is not None %}<span class="ss-metric-dec">({{ s.npv }})</span>{% endif %}
+                        </div>
+                        <div class="ss-metric-summary">{{ s.plain_summary.npv }}</div>
+                    </div>
+                </div>
+
+                <table class="cm-table" aria-label="2x2 Confusion Matrix for {{ s.name }}">
+                    <thead>
+                        <tr>
+                            <th></th>
+                            <th>Actual Positive (GT)</th>
+                            <th>Actual Negative (GT)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <th class="cm-row-hdr">Model Predicted +</th>
+                            <td class="cm-tp">TP: {{ s.tp }}</td>
+                            <td class="cm-fp">FP: {{ s.fp }} <span class="cm-sub">(false alarm)</span></td>
+                        </tr>
+                        <tr>
+                            <th class="cm-row-hdr">Model Predicted −</th>
+                            <td class="cm-fn">FN: {{ s.fn }} <span class="cm-sub">(missed)</span></td>
+                            <td class="cm-tn">TN: {{ s.tn }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+
+                {% if s.excluded_total > 0 %}
+                <div class="excluded-note">
+                    Based on {{ s.classified_total }} classified rows ({{ s.excluded_total }} excluded:
+                    {{ s.excluded_ground_truth }} blank/unrecognised ground truth,
+                    {{ s.excluded_prediction }} unparseable/non-binary model outputs).
+                </div>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </section>
+        {% endif %}
+
+        <section class="bottom-card">
+            <div class="bottom-card-head">
+                <h2 class="section-heading" style="margin: 0;">Prompt</h2>
+                <button type="button" class="btn btn-secondary no-print" style="padding: 0.2rem 0.55rem; font-size: 11px;" onclick="copyPromptText(this)">Copy prompt</button>
+            </div>
+            <details class="prompt-details" {% if is_print_mode %}open{% endif %}>
+                <summary>{{ prompt_template.name }} · v{{ prompt_template.version_number }} ({{ prompt_template.get_response_format_display }})</summary>
+                <pre id="shared-prompt-text" class="prompt-pre">{{ prompt_text }}</pre>
+            </details>
+            {% if judge_prompt_text %}
+            <details class="prompt-details" style="margin-top: 0.85rem;" {% if is_print_mode %}open{% endif %}>
+                <summary>Judge prompt template</summary>
+                <pre class="prompt-pre">{{ judge_prompt_text }}</pre>
+            </details>
+            {% endif %}
+        </section>
+
+        {% if has_columns %}
+        <section class="bottom-card">
+            <h2 class="section-heading">Dataset Column Names</h2>
+            {% if input_columns %}
+            <div class="col-group">
+                <div class="col-group-label">Input columns</div>
+                <div class="col-pills">
+                    {% for col in input_columns %}<span class="col-pill">{{ col }}</span>{% endfor %}
+                </div>
+            </div>
+            {% endif %}
+            {% if output_columns %}
+            <div class="col-group">
+                <div class="col-group-label">Output / ground truth columns</div>
+                <div class="col-pills">
+                    {% for col in output_columns %}<span class="col-pill">{{ col }}</span>{% endfor %}
+                </div>
+            </div>
+            {% endif %}
+            {% if label_columns %}
+            <div class="col-group">
+                <div class="col-group-label">Label columns</div>
+                <div class="col-pills">
+                    {% for col in label_columns %}<span class="col-pill">{{ col }}</span>{% endfor %}
+                </div>
+            </div>
+            {% endif %}
+            {% if file_columns %}
+            <div class="col-group">
+                <div class="col-group-label">File columns</div>
+                <div class="col-pills">
+                    {% for col in file_columns %}<span class="col-pill">{{ col }}</span>{% endfor %}
+                </div>
+            </div>
+            {% endif %}
+            {% if other_columns %}
+            <div class="col-group">
+                <div class="col-group-label">Other columns</div>
+                <div class="col-pills">
+                    {% for col in other_columns %}<span class="col-pill">{{ col }}</span>{% endfor %}
+                </div>
+            </div>
+            {% endif %}
+        </section>
+        {% endif %}
+
+        <footer class="report-footer">
+            <span>De-identified evaluation summary generated by Cicada · No row-level data is included.</span>
+            <span>Shared link created {{ share_link.created_at|date:"d M Y" }} · Expires {{ share_link.expires_at|date:"d M Y" }} (UTC)</span>
+        </footer>
+    </main>
+
+    <script>
+        function copyPromptText(btn) {
+            var el = document.getElementById('shared-prompt-text');
+            if (!el) return;
+            var text = el.textContent || '';
+            var done = function () {
+                var orig = btn.dataset.origLabel || btn.textContent;
+                btn.dataset.origLabel = orig;
+                btn.textContent = 'Copied ✓';
+                clearTimeout(btn._copyTimer);
+                btn._copyTimer = setTimeout(function () { btn.textContent = orig; }, 1800);
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(done).catch(function () { done(); });
+            }
+        }
+
+        // Ensure collapsible prompt blocks are expanded when printing / saving as PDF
+        var _openedForPrint = [];
+        window.addEventListener('beforeprint', function () {
+            _openedForPrint = [];
+            document.querySelectorAll('details.prompt-details').forEach(function (d) {
+                if (!d.open) {
+                    d.open = true;
+                    _openedForPrint.push(d);
+                }
+            });
+        });
+        window.addEventListener('afterprint', function () {
+            _openedForPrint.forEach(function (d) { d.open = false; });
+            _openedForPrint = [];
+        });
+    </script>
+</body>
+</html>

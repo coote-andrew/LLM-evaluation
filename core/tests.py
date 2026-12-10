@@ -6324,6 +6324,290 @@ class ExperimentBatchAndComparisonTests(DjangoTestCase):
         self.assertEqual(r_running.status, RunStatus.CANCELLED)
 
 
+class EvaluationShareLinkTests(DjangoTestCase):
+    """Tests for de-identified, time-limited shareable evaluation summaries."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="share_owner",
+            email="owner@hospital.example",
+            password="pw",
+        )
+        self.outsider = User.objects.create_user(
+            username="share_outsider",
+            email="outsider@hospital.example",
+            password="pw",
+        )
+        self.project = TestCase.objects.create(
+            name="Confidential Study Alpha",
+            visibility=Visibility.PRIVATE,
+            created_by=self.owner,
+        )
+        self.version = TestCaseVersion.objects.create(
+            test_case=self.project,
+            version_number=1,
+            original_filename="sensitive_patient_cohort_2026.csv",
+            column_names=[
+                "patient_mrn",
+                "input_clinical_note",
+                "output_has_sepsis",
+                "file_discharge_pdf",
+            ],
+            input_columns=["input_clinical_note"],
+            output_columns=["output_has_sepsis"],
+            file_columns=["file_discharge_pdf"],
+            id_column="patient_mrn",
+            row_count=4,
+            uploaded_by=self.owner,
+        )
+        self.prompt = PromptTemplate.objects.create(
+            test_case=self.project,
+            name="Sepsis Classifier Prompt",
+            version_number=2,
+            template_text="Assess the note for sepsis:\n{input_clinical_note}\nReturn JSON.",
+            response_format=ResponseFormat.JSON,
+            created_by=self.owner,
+        )
+        self.model = ModelConfig.objects.create(
+            name="GPT-4o Clinical",
+            provider=Provider.OPENAI,
+            model_name="gpt-4o",
+            api_key="test-key",
+            visibility=Visibility.PRIVATE,
+            created_by=self.owner,
+        )
+        self.test_run = TestRun.objects.create(
+            test_case_version=self.version,
+            prompt_template=self.prompt,
+            model_config=self.model,
+            prompt_snapshot="Assess the note for sepsis:\n{input_clinical_note}\nReturn JSON.",
+            status=RunStatus.COMPLETED,
+            created_by=self.owner,
+        )
+        self.eval_config = EvaluationConfig.objects.create(
+            test_case=self.project,
+            name="Sepsis Diagnostic Eval",
+            eval_type=EvalType.FIELD_MATCH,
+            scoring_criteria={
+                "fields": [
+                    {
+                        "name": "output_has_sepsis",
+                        "match_type": "exact",
+                        "sens_spec": True,
+                        "expected_output_column": "output_has_sepsis",
+                    }
+                ]
+            },
+            created_by=self.owner,
+        )
+        self.eval_run = EvaluationRun.objects.create(
+            evaluation_config=self.eval_config,
+            test_run=self.test_run,
+            status=EvalRunStatus.COMPLETED,
+            created_by=self.owner,
+        )
+
+        # Create 4 rows covering TP, FP, FN, TN with sensitive strings that must NEVER leak
+        cases = [
+            (1, "MRN-999001", "Patient John Doe fever", "yes", '{"output_has_sepsis": "yes"}', True),
+            (2, "MRN-999002", "Patient Jane Roe afebrile", "no", '{"output_has_sepsis": "yes"}', False),
+            (3, "MRN-999003", "Patient Bob Smith lactate", "yes", '{"output_has_sepsis": "no"}', False),
+            (4, "MRN-999004", "Patient Alice Wong normal", "no", '{"output_has_sepsis": "no"}', True),
+        ]
+        for row_num, mrn, note, gt, raw_resp, matched in cases:
+            row = TestCaseRow.objects.create(
+                version=self.version,
+                row_number=row_num,
+                input_fields={"patient_mrn": mrn, "input_clinical_note": note},
+                expected_output_fields={"output_has_sepsis": gt},
+                file_fields={"file_discharge_pdf": f"docs/{mrn}.pdf"},
+            )
+            trr = TestRunResult.objects.create(
+                test_run=self.test_run,
+                test_case_row=row,
+                prompt_sent=note,
+                raw_response=raw_resp,
+                response_parsed={"output_has_sepsis": "yes" if row_num in (1, 2) else "no"},
+                status=ResultStatus.SUCCESS,
+            )
+            EvaluationResult.objects.create(
+                evaluation_run=self.eval_run,
+                test_run_result=trr,
+                assessor_type=AssessorType.AI,
+                assessor_id="owner@hospital.example",
+                assessment={"output_has_sepsis": matched},
+                notes=f"Internal note for {mrn}",
+            )
+
+    def test_add_months_handles_rollover_and_month_end(self):
+        from datetime import datetime, timezone as dt_tz
+        from core.models import add_months
+
+        self.assertEqual(
+            add_months(datetime(2026, 12, 10, 12, 0, tzinfo=dt_tz.utc), 2),
+            datetime(2027, 2, 10, 12, 0, tzinfo=dt_tz.utc),
+        )
+        # Month-end clamping (non-leap year & leap year)
+        self.assertEqual(
+            add_months(datetime(2026, 12, 31, 8, 30, tzinfo=dt_tz.utc), 2),
+            datetime(2027, 2, 28, 8, 30, tzinfo=dt_tz.utc),
+        )
+        self.assertEqual(
+            add_months(datetime(2027, 12, 31, 8, 30, tzinfo=dt_tz.utc), 2),
+            datetime(2028, 2, 29, 8, 30, tzinfo=dt_tz.utc),
+        )
+
+    def test_share_link_not_created_until_clicked_and_requires_permission(self):
+        from core.models import EvaluationShareLink
+
+        self.assertEqual(EvaluationShareLink.objects.count(), 0)
+
+        # Unauthenticated user cannot generate or revoke a share link
+        create_url = reverse("core:evaluationrun_share_create", kwargs={"pk": self.eval_run.pk})
+        revoke_url = reverse("core:evaluationrun_share_revoke", kwargs={"pk": self.eval_run.pk})
+        self.assertEqual(self.client.post(create_url).status_code, 302)
+        self.assertIn("/accounts/login/", self.client.post(create_url).url)
+        self.assertEqual(EvaluationShareLink.objects.count(), 0)
+
+        # Outsider without project access gets 404
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.client.post(create_url).status_code, 404)
+        self.assertEqual(self.client.post(revoke_url).status_code, 404)
+        self.assertEqual(EvaluationShareLink.objects.count(), 0)
+
+    def test_generate_and_view_deidentified_shared_summary_without_login(self):
+        from core.models import EvaluationShareLink
+
+        self.client.force_login(self.owner)
+        detail_url = reverse("core:evaluationrun_detail", kwargs={"pk": self.eval_run.pk})
+        detail_resp = self.client.get(detail_url)
+        self.assertContains(detail_resp, "Share de-identified summary")
+
+        create_url = reverse("core:evaluationrun_share_create", kwargs={"pk": self.eval_run.pk})
+        resp = self.client.post(create_url)
+        self.assertEqual(resp.status_code, 302)
+
+        link = EvaluationShareLink.objects.get(evaluation_run=self.eval_run)
+        self.assertTrue(link.is_active)
+        # Default expiry is ~2 months ahead (58-63 days)
+        delta_days = (link.expires_at - link.created_at).days
+        self.assertGreaterEqual(delta_days, 58)
+        self.assertLessEqual(delta_days, 63)
+
+        # Clicking again reuses the existing active link instead of duplicating
+        self.client.post(create_url)
+        self.assertEqual(EvaluationShareLink.objects.filter(evaluation_run=self.eval_run).count(), 1)
+
+        # Owner sees active share link & expiry on detail page
+        detail_resp = self.client.get(detail_url)
+        self.assertContains(detail_resp, link.token)
+        self.assertContains(detail_resp, f"{link.expires_at:%d %b %Y}")
+
+        # Now log out completely and open the shared URL unauthenticated
+        self.client.logout()
+        shared_url = reverse("core:evaluationrun_shared_detail", kwargs={"token": link.token})
+        shared_resp = self.client.get(shared_url)
+        self.assertEqual(shared_resp.status_code, 200)
+        self.assertEqual(shared_resp["X-Robots-Tag"], "noindex, nofollow")
+        self.assertEqual(shared_resp["Cache-Control"], "no-store")
+
+        html = shared_resp.content.decode("utf-8")
+
+        # Required de-identified content is present
+        self.assertIn("Sepsis Diagnostic Eval", html)
+        self.assertIn("Sepsis Classifier Prompt", html)
+        self.assertIn("GPT-4o Clinical", html)
+        self.assertIn("50.0%", html)  # Overall accuracy (2/4)
+        self.assertIn("TP: 1", html)
+        self.assertIn("FP: 1", html)
+        self.assertIn("FN: 1", html)
+        self.assertIn("TN: 1", html)
+        self.assertIn("Sensitivity", html)
+        self.assertIn("Specificity", html)
+        self.assertIn("PPV", html)
+        self.assertIn("NPV", html)
+        # Prompt and column names at bottom
+        self.assertIn("Assess the note for sepsis:", html)
+        self.assertIn("input_clinical_note", html)
+        self.assertIn("output_has_sepsis", html)
+        self.assertIn("file_discharge_pdf", html)
+        # Expiry date clearly displayed
+        self.assertIn(f"{link.expires_at:%d %b %Y}", html)
+        # Printable / PDF support present
+        self.assertIn("Print / Save as PDF", html)
+        self.assertIn("@media print", html)
+
+        # Forbidden elements: no "How to read these numbers", no clickable matrix boxes
+        self.assertNotIn("How to read these numbers", html)
+        self.assertNotIn("cm-clickable", html)
+        self.assertNotIn("openRowInspector", html)
+        self.assertNotIn("hx-get", html)
+        self.assertNotIn("sens-spec-bucket", html)
+
+        # Strictly de-identified: no row values, MRNs, responses, notes, emails, or filenames
+        for forbidden in [
+            "MRN-999001",
+            "Patient John Doe",
+            "Patient Jane Roe",
+            "Internal note for MRN-999001",
+            "owner@hospital.example",
+            "sensitive_patient_cohort_2026.csv",
+            "Confidential Study Alpha",
+        ]:
+            self.assertNotIn(forbidden, html)
+
+        # Printable mode (?print=1) renders light print layout with prompt expanded
+        print_resp = self.client.get(f"{shared_url}?print=1")
+        self.assertEqual(print_resp.status_code, 200)
+        print_html = print_resp.content.decode("utf-8")
+        self.assertIn('class="print-mode"', print_html)
+        self.assertIn('<details class="prompt-details" open>', print_html)
+
+    def test_expired_revoked_and_unknown_share_links_are_blocked(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from core.models import EvaluationShareLink
+
+        # Unknown token -> 404
+        unknown_resp = self.client.get(
+            reverse("core:evaluationrun_shared_detail", kwargs={"token": "does-not-exist"})
+        )
+        self.assertEqual(unknown_resp.status_code, 404)
+
+        # Expired link -> 410 Gone and does not leak data
+        expired_link = EvaluationShareLink.objects.create(
+            evaluation_run=self.eval_run,
+            created_by=self.owner,
+            expires_at=timezone.now() - timedelta(days=1),
+        )
+        expired_resp = self.client.get(
+            reverse("core:evaluationrun_shared_detail", kwargs={"token": expired_link.token})
+        )
+        self.assertEqual(expired_resp.status_code, 410)
+        self.assertContains(expired_resp, "expired", status_code=410)
+        self.assertNotContains(expired_resp, "Sepsis Diagnostic Eval", status_code=410)
+
+        # Active link -> revoked -> 410 Gone and does not leak data
+        active_link = EvaluationShareLink.objects.create(
+            evaluation_run=self.eval_run,
+            created_by=self.owner,
+        )
+        self.client.force_login(self.owner)
+        revoke_resp = self.client.post(
+            reverse("core:evaluationrun_share_revoke", kwargs={"pk": self.eval_run.pk})
+        )
+        self.assertEqual(revoke_resp.status_code, 302)
+        self.client.logout()
+
+        revoked_resp = self.client.get(
+            reverse("core:evaluationrun_shared_detail", kwargs={"token": active_link.token})
+        )
+        self.assertEqual(revoked_resp.status_code, 410)
+        self.assertContains(revoked_resp, "revoked", status_code=410)
+        self.assertNotContains(revoked_resp, "Sepsis Diagnostic Eval", status_code=410)
+
+
+
 
 
 

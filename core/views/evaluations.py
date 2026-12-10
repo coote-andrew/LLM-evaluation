@@ -29,10 +29,12 @@ from core.models import (
     EvaluationConfig,
     EvaluationResult,
     EvaluationRun,
+    EvaluationShareLink,
     ModelConfig,
     RunStatus,
     TestRun,
     TestRunResult,
+    default_share_link_expiry,
 )
 from core.services.diagnostic_metrics import (
     compute_sens_spec,
@@ -748,7 +750,180 @@ class EvaluationRunDetailView(LoginRequiredMixin, DetailView):
         ctx["id_column"] = id_column
         ctx["is_paginated"] = paginator.num_pages > 1
         ctx["page_size"] = page_size
+
+        active_share_link = (
+            self.object.share_links.filter(
+                revoked_at__isnull=True,
+                expires_at__gt=timezone.now(),
+            )
+            .order_by("-created_at")
+            .first()
+        )
+        ctx["active_share_link"] = active_share_link
+        ctx["share_link_url"] = (
+            self.request.build_absolute_uri(
+                reverse(
+                    "core:evaluationrun_shared_detail",
+                    kwargs={"token": active_share_link.token},
+                )
+            )
+            if active_share_link
+            else None
+        )
         return ctx
+
+
+class EvaluationShareLinkCreateView(LoginRequiredMixin, View):
+    """Generate (or return active) time-limited de-identified share link for an evaluation."""
+
+    def post(self, request, pk):
+        eval_run = get_object_or_404(visible_evaluation_runs(request.user), pk=pk)
+        now = timezone.now()
+        regenerate = request.POST.get("regenerate") == "1"
+
+        active_qs = eval_run.share_links.filter(
+            revoked_at__isnull=True,
+            expires_at__gt=now,
+        )
+        if regenerate:
+            active_qs.update(revoked_at=now)
+            share_link = EvaluationShareLink.objects.create(
+                evaluation_run=eval_run,
+                created_by=request.user,
+                expires_at=default_share_link_expiry(),
+            )
+            messages.success(
+                request,
+                f"New de-identified share link generated (expires {share_link.expires_at:%d %b %Y}).",
+            )
+        else:
+            share_link = active_qs.order_by("-created_at").first()
+            if share_link is None:
+                share_link = EvaluationShareLink.objects.create(
+                    evaluation_run=eval_run,
+                    created_by=request.user,
+                    expires_at=default_share_link_expiry(),
+                )
+                messages.success(
+                    request,
+                    f"De-identified share link created (expires {share_link.expires_at:%d %b %Y}).",
+                )
+        return redirect("core:evaluationrun_detail", pk=eval_run.pk)
+
+
+class EvaluationShareLinkRevokeView(LoginRequiredMixin, View):
+    """Revoke all active de-identified share links for an evaluation."""
+
+    def post(self, request, pk):
+        eval_run = get_object_or_404(visible_evaluation_runs(request.user), pk=pk)
+        now = timezone.now()
+        revoked_count = eval_run.share_links.filter(
+            revoked_at__isnull=True,
+            expires_at__gt=now,
+        ).update(revoked_at=now)
+        if revoked_count:
+            messages.success(request, "De-identified share link revoked.")
+        else:
+            messages.info(request, "No active share link to revoke.")
+        return redirect("core:evaluationrun_detail", pk=eval_run.pk)
+
+
+class SharedEvaluationDetailView(View):
+    """Unauthenticated, de-identified evaluation summary accessible via an active share token."""
+
+    def get(self, request, token):
+        share_link = (
+            EvaluationShareLink.objects.select_related(
+                "evaluation_run__evaluation_config",
+                "evaluation_run__test_run__prompt_template",
+                "evaluation_run__test_run__model_config",
+                "evaluation_run__test_run__test_case_version",
+            )
+            .filter(token=token)
+            .first()
+        )
+        if share_link is None:
+            response = render(
+                request,
+                "core/evaluationrun_shared_unavailable.html",
+                {"reason": "not_found"},
+                status=404,
+            )
+            response["X-Robots-Tag"] = "noindex, nofollow"
+            response["Cache-Control"] = "no-store"
+            return response
+
+        if share_link.is_revoked:
+            response = render(
+                request,
+                "core/evaluationrun_shared_unavailable.html",
+                {"reason": "revoked"},
+                status=410,
+            )
+            response["X-Robots-Tag"] = "noindex, nofollow"
+            response["Cache-Control"] = "no-store"
+            return response
+
+        if share_link.is_expired:
+            response = render(
+                request,
+                "core/evaluationrun_shared_unavailable.html",
+                {"reason": "expired", "expired_at": share_link.expires_at},
+                status=410,
+            )
+            response["X-Robots-Tag"] = "noindex, nofollow"
+            response["Cache-Control"] = "no-store"
+            return response
+
+        eval_run = share_link.evaluation_run
+        test_run = eval_run.test_run
+        prompt_template = test_run.prompt_template
+        version = test_run.test_case_version
+
+        input_columns = list(version.input_columns or [])
+        output_columns = list(version.output_columns or [])
+        file_columns = list(version.file_columns or [])
+        label_columns = list(
+            version.label_columns.order_by("display_order", "name").values_list(
+                "name", flat=True
+            )
+        )
+        known_cols = set(input_columns) | set(output_columns) | set(file_columns) | set(label_columns)
+        other_columns = [c for c in (version.column_names or []) if c not in known_cols]
+
+        is_print_mode = request.GET.get("print", "").strip().lower() in ("1", "true", "yes")
+
+        response = render(
+            request,
+            "core/evaluationrun_shared_detail.html",
+            {
+                "share_link": share_link,
+                "eval_run": eval_run,
+                "accuracy": compute_accuracy(eval_run),
+                "sens_spec": compute_sens_spec(eval_run),
+                "results_count": eval_run.results.count(),
+                "prompt_template": prompt_template,
+                "prompt_text": test_run.prompt_snapshot or prompt_template.template_text,
+                "judge_prompt_text": eval_run.evaluation_config.judge_prompt_template,
+                "model_name": test_run.model_config.name,
+                "input_columns": input_columns,
+                "output_columns": output_columns,
+                "file_columns": file_columns,
+                "label_columns": label_columns,
+                "other_columns": other_columns,
+                "has_columns": bool(
+                    input_columns
+                    or output_columns
+                    or file_columns
+                    or label_columns
+                    or other_columns
+                ),
+                "is_print_mode": is_print_mode,
+            },
+        )
+        response["X-Robots-Tag"] = "noindex, nofollow"
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 class EvaluationSensSpecBucketView(LoginRequiredMixin, View):

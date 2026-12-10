@@ -26,6 +26,7 @@ from core.models import (
     EvaluationConfig,
     EvaluationRun,
     EvaluationResult,
+    EvaluationShareLink,
     AgentAsset,
     AgentAssetVersion,
     ModelConfigShare,
@@ -241,6 +242,12 @@ class EvaluationRunAdmin(admin.ModelAdmin):
 @admin.register(EvaluationResult)
 class EvaluationResultAdmin(admin.ModelAdmin):
     list_display = ["evaluation_run", "test_run_result", "assessor_type", "assessor_id", "created_at"]
+
+
+@admin.register(EvaluationShareLink)
+class EvaluationShareLinkAdmin(admin.ModelAdmin):
+    list_display = ["evaluation_run", "created_by", "created_at", "expires_at", "revoked_at"]
+    readonly_fields = ["id", "token", "created_at"]
 
 
 class AgentAssetVersionInline(admin.TabularInline):
